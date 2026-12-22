@@ -11,17 +11,17 @@
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (request.url_root.rstrip('/') ~ url_for('home')) | tojson }}},
-        {"@type": "ListItem", "position": 2, "name": "Despre noi", "item": {{ request.base_url | tojson }}}
+        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (site_base_url ~ url_for('home')) | tojson }}},
+        {"@type": "ListItem", "position": 2, "name": "Despre noi", "item": {{ canonical_page_url | tojson }}}
       ]
     },
     {
       "@type": "AboutPage",
-      "@id": "{{ request.base_url }}#webpage",
-      "url": {{ request.base_url | tojson }},
+      "@id": "{{ canonical_page_url }}#webpage",
+      "url": {{ canonical_page_url | tojson }},
       "name": "Despre Societatea Mont Rose S.R.L. și PlanteOnline.ro",
-      "isPartOf": {"@id": "{{ request.url_root.rstrip('/') }}/#website"},
-      "about": {"@id": "{{ request.url_root.rstrip('/') }}/#organization"},
+      "isPartOf": {"@id": "{{ site_base_url }}/#website"},
+      "about": {"@id": "{{ site_base_url }}/#organization"},
       "description": "Societatea Mont Rose S.R.L., înființată în 2001: producător oficial al mărcii Florasol și distribuitor oficial al mărcilor Humiflor, Nutrisol, Plantasol, Vitaflora și Florimo în România.",
       "inLanguage": "ro-RO"
     }

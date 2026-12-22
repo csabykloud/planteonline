@@ -113,50 +113,52 @@ assert 'Parolă de Acces' in html
 print("✓ /admin/login page renders correctly (status 200)")
 
 # 9c. Invalid login attempt
-res = client.post('/admin/login', data={'username': 'montrose', 'password': 'wrong_password'}, follow_redirects=True)
+TEST_ADMIN_USER = os.environ.get('TEST_ADMIN_USER', 'test_admin')
+TEST_ADMIN_PASS = os.environ.get('TEST_ADMIN_PASS', 'TempTestPass1234!')
+res = client.post('/admin/login', data={'username': TEST_ADMIN_USER, 'password': 'wrong_password'}, follow_redirects=True)
 html = res.data.decode('utf-8')
 assert 'Nume de utilizator sau parolă incorectă' in html
 print("✓ Invalid login rejected with error message")
 
-# 9d. Valid login with montrose / rosemont@1
-res = client.post('/admin/login', data={'username': 'montrose', 'password': 'rosemont@1'}, follow_redirects=True)
+# 9d. Valid login (using configured test credentials)
+res = client.post('/admin/login', data={'username': TEST_ADMIN_USER, 'password': TEST_ADMIN_PASS}, follow_redirects=True)
 assert res.status_code == 200
 html = res.data.decode('utf-8')
 assert 'Panou de Control & Administrare' in html
 assert 'Schimbare Parolă' in html
 assert 'Deconectare' in html
-print("✓ Valid login ('montrose' / 'rosemont@1') authenticated successfully (status 200)")
+print("✓ Valid login authenticated successfully (status 200)")
 
 # 9e. Change password test
 # Try wrong current password
 res = client.post('/admin/change-password', data={
     'current_password': 'wrongpassword',
-    'new_password': 'newpassword123',
-    'confirm_password': 'newpassword123'
+    'new_password': 'NewValidPassword123!',
+    'confirm_password': 'NewValidPassword123!'
 }, follow_redirects=True)
 html = res.data.decode('utf-8')
 assert 'Parola actuală introdusă este incorectă' in html
 print("✓ Password change with invalid current password rejected")
 
-# Try valid password change to temp password
+# Try valid password change to temp password (>= 12 chars)
 res = client.post('/admin/change-password', data={
-    'current_password': 'rosemont@1',
-    'new_password': 'newsecret@123',
-    'confirm_password': 'newsecret@123'
+    'current_password': TEST_ADMIN_PASS,
+    'new_password': 'NewValidPassword123!',
+    'confirm_password': 'NewValidPassword123!'
 }, follow_redirects=True)
 html = res.data.decode('utf-8')
 assert 'Parola a fost schimbată cu succes' in html
 print("✓ Password change with valid credentials succeeded")
 
-# Revert back to rosemont@1
+# Revert back to TEST_ADMIN_PASS
 res = client.post('/admin/change-password', data={
-    'current_password': 'newsecret@123',
-    'new_password': 'rosemont@1',
-    'confirm_password': 'rosemont@1'
+    'current_password': 'NewValidPassword123!',
+    'new_password': TEST_ADMIN_PASS,
+    'confirm_password': TEST_ADMIN_PASS
 }, follow_redirects=True)
 html = res.data.decode('utf-8')
 assert 'Parola a fost schimbată cu succes' in html
-print("✓ Password successfully reset to default 'rosemont@1'")
+print("✓ Password successfully reverted")
 
 # 9f. Logout
 res = client.get('/admin/logout', follow_redirects=True)
@@ -192,7 +194,7 @@ import io
 import os
 from app import SHOWCASE_DIR
 
-client.post('/admin/login', data={'username': 'montrose', 'password': 'rosemont@1'}, follow_redirects=True)
+client.post('/admin/login', data={'username': TEST_ADMIN_USER, 'password': TEST_ADMIN_PASS}, follow_redirects=True)
 res_sc = client.get('/admin?tab=showcase')
 assert res_sc.status_code == 200
 html_sc = res_sc.data.decode('utf-8')

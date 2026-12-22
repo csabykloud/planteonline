@@ -2,12 +2,12 @@
 
 {% block title %}{{ product.name }} ({{ product.brand or 'Florasol' }}) - Ghid Produs & Plante Compatibile | PlanteOnline.ro{% endblock %}
 
-{% block meta_description %}{{ product.name }} de la {{ product.brand or 'Florasol' }}{% if product.packaging %} (ambalaje: {{ product.packaging }}){% endif %}: {{ (product.description or '')[:140] | striptags }} Comandă oficială și sfaturi horticole pe PlanteOnline.ro.{% endblock %}
+{% block meta_description %}{{ product.descriere_scurta or product.short_summary }}{% endblock %}
 
 {% block og_type %}product{% endblock %}
-{% block og_image %}{% if product.image_url %}<meta property="og:image" content="{{ request.url_root.rstrip('/') ~ product.image_url }}">{% endif %}{% endblock %}
+{% block og_image %}{% if product.image_url %}<meta property="og:image" content="{{ site_base_url ~ product.image_url }}">{% endif %}{% endblock %}
 
-{% block canonical_url %}{{ request.url_root.rstrip('/') ~ url_for('product_detail', product_id=product.id) }}{% endblock %}
+{% block canonical_url %}{{ site_base_url ~ url_for('product_detail', product_id=product.id) }}{% endblock %}
 
 {% block structured_data %}
 <script type="application/ld+json">
@@ -17,22 +17,22 @@
     {
       "@type": "BreadcrumbList",
       "itemListElement": [
-        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (request.url_root.rstrip('/') ~ url_for('home')) | tojson }}},
-        {"@type": "ListItem", "position": 2, "name": "Produse", "item": {{ (request.url_root.rstrip('/') ~ url_for('products_view')) | tojson }}},
+        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (site_base_url ~ url_for('home')) | tojson }}},
+        {"@type": "ListItem", "position": 2, "name": "Produse", "item": {{ (site_base_url ~ url_for('products_view')) | tojson }}},
         {% if cat_meta %}
-        {"@type": "ListItem", "position": 3, "name": {{ cat_meta.name | tojson }}, "item": {{ (request.url_root.rstrip('/') ~ url_for('products_view', cat_slug=cat_meta.slug)) | tojson }}},
-        {"@type": "ListItem", "position": 4, "name": {{ product.name | tojson }}, "item": {{ request.base_url | tojson }}}
+        {"@type": "ListItem", "position": 3, "name": {{ cat_meta.name | tojson }}, "item": {{ (site_base_url ~ url_for('products_view', cat_slug=cat_meta.slug)) | tojson }}},
+        {"@type": "ListItem", "position": 4, "name": {{ product.name | tojson }}, "item": {{ canonical_page_url | tojson }}}
         {% else %}
-        {"@type": "ListItem", "position": 3, "name": {{ product.name | tojson }}, "item": {{ request.base_url | tojson }}}
+        {"@type": "ListItem", "position": 3, "name": {{ product.name | tojson }}, "item": {{ canonical_page_url | tojson }}}
         {% endif %}
       ]
     },
     {
       "@type": "Product",
-      "@id": {{ request.base_url | tojson }},
+      "@id": {{ canonical_page_url | tojson }},
       "name": {{ product.name | tojson }},
-      "description": {{ (product.description or '')[:400] | tojson }},
-      "image": {{ ((request.url_root.rstrip('/') ~ product.image_url) if product.image_url else '') | tojson }},
+      "description": {{ (product.descriere_scurta or product.short_summary or '') | tojson }},
+      "image": {{ ((site_base_url ~ product.image_url) if product.image_url else '') | tojson }},
       "brand": {
         "@type": "Brand",
         "name": {{ (product.brand or 'Florasol') | tojson }}
@@ -40,7 +40,7 @@
       "manufacturer": {
         "@type": "Organization",
         "name": "Societatea Mont Rose S.R.L.",
-        "url": "{{ request.url_root.rstrip('/') }}/"
+        "url": "{{ site_base_url }}/"
       },
       {% if product.code %}
       "sku": {{ product.code | tojson }},
@@ -106,8 +106,8 @@
             <h1 class="text-2xl sm:text-3xl lg:text-4xl font-serif font-bold text-stone-900 tracking-tight leading-snug">
                 {{ product.name }}
             </h1>
-            <p class="text-xs sm:text-sm text-stone-600 leading-relaxed max-w-3xl text-justify">
-                {{ product.short_summary }}
+            <p class="text-xs sm:text-sm text-stone-600 leading-relaxed w-full text-justify">
+                {{ product.descriere_scurta or product.short_summary }}
             </p>
         </div>
 
@@ -120,8 +120,9 @@
                     {% if product.image_url %}
                     <img src="{{ product.image_url }}"
                          alt="{{ product.name }} - {{ product.brand or 'Florasol' }}{% if product.packaging %} (ambalaje: {{ product.packaging }}){% endif %}"
+                         width="500" height="500" fetchpriority="high" decoding="async"
                          class="max-h-full max-w-full object-contain transition-transform duration-300 filter drop-shadow-sm"
-                         onerror="this.src='https://images.unsplash.com/photo-1585320806297-9794b3e4eeae?auto=format&fit=crop&w=400&q=80'">
+                         onerror="this.src='/static/images/external/fallback-garden-400.webp'">
                     {% else %}
                     <div class="flex flex-col items-center justify-center text-stone-300">
                         <i data-lucide="package" class="w-16 h-16"></i>

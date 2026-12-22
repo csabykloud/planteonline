@@ -323,7 +323,7 @@ async function openProductModal(prodId) {
         const detailLinkEl = document.getElementById('modal-product-detail-link');
 
         if (imgEl) {
-            imgEl.src = prod.image_url || 'https://images.unsplash.com/photo-1585320806297-9794b3e4eeae?auto=format&fit=crop&w=500&q=80';
+            imgEl.src = prod.image_url || '/static/images/external/fallback-garden-500.webp';
             imgEl.alt = prod.name;
         }
         if (detailLinkEl && prod.id) {
@@ -433,8 +433,10 @@ async function uploadImageAsync(input) {
     const copyUrlInput = document.getElementById('media-copy-url');
 
     try {
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
         const res = await fetch('/api/upload', {
             method: 'POST',
+            headers: { 'X-CSRFToken': csrfToken },
             body: formData
         });
         const data = await res.json();
@@ -649,9 +651,10 @@ async function autoSuggestPlantProducts() {
     }
 
     try {
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
         const res = await fetch('/api/plant/suggest-products', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
             body: JSON.stringify(payload)
         });
         const data = await res.json();
@@ -944,9 +947,10 @@ async function autoFillPlantFromWeb(forceOverwrite = false, sourceField = '') {
             payload.latin_name = latinVal;
         }
 
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
         const res = await fetch('/api/plant/autofill', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
             body: JSON.stringify(payload)
         });
         const data = await res.json();
@@ -1167,8 +1171,10 @@ async function onPlantPhotoFileSelected(slotIdx, fileInput) {
     const formData = new FormData();
     formData.append('file', file);
     try {
+        const csrfToken = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
         const res = await fetch('/api/upload', {
             method: 'POST',
+            headers: { 'X-CSRFToken': csrfToken },
             body: formData
         });
         const data = await res.json();

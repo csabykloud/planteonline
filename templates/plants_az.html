@@ -1,7 +1,51 @@
 {% extends "base.html" %}
 
-{% block title %}{% if active_plant_category %}{{ active_plant_category.title }} ({{ total_plants }} Specii) — Plante A-Z | PlanteOnline.ro{% elif selected_letter and selected_letter != 'ALL' %}Plante de la Litera {{ selected_letter }} ({{ total_plants }} Specii) — Indexul Plantelor A-Z | PlanteOnline.ro{% else %}Plante de la A la Z ({{ total_catalog_plants }} Specii Botanice) — Enciclopedie & Îngrijire | PlanteOnline.ro{% endif %}{% endblock %}
-{% block meta_description %}{% if active_plant_category %}{{ active_plant_category.short_desc }} Descoperă {{ total_plants }} specii din categoria {{ active_plant_category.name }} cu fișe botanice, substrat și fertilizare recomandată.{% else %}Catalog botanic alfabetic A-Z cu {{ total_catalog_plants }} specii de plante{% if selected_letter and selected_letter != 'ALL' %} (litera {{ selected_letter }}: {{ total_plants }} specii){% endif %}: denumire științifică în latină, origine, lumină, udare, temperatură, substrat și fertilizare recomandată.{% endif %}{% endblock %}
+{% block title %}{% if active_plant_category %}{{ active_plant_category.title }} ({{ total_plants }} Specii){% if page and page > 1 %} — Pagina {{ page }}{% endif %} — Plante A-Z | PlanteOnline.ro{% elif selected_letter and selected_letter != 'ALL' %}Plante de la Litera {{ selected_letter }} ({{ total_plants }} Specii){% if page and page > 1 %} — Pagina {{ page }}{% endif %} — Indexul Plantelor A-Z | PlanteOnline.ro{% else %}Plante de la A la Z ({{ total_catalog_plants }} Specii Botanice){% if page and page > 1 %} — Pagina {{ page }}{% endif %} — Enciclopedie & Îngrijire | PlanteOnline.ro{% endif %}{% endblock %}
+{% block meta_description %}{% if active_plant_category %}{{ active_plant_category.short_desc }} Descoperă {{ total_plants }} specii din categoria {{ active_plant_category.display_name or active_plant_category.name }}{% if page and page > 1 %} (pagina {{ page }}){% endif %} cu fișe botanice, substrat și fertilizare recomandată.{% else %}Catalog botanic alfabetic A-Z cu {{ total_catalog_plants }} specii de plante{% if selected_letter and selected_letter != 'ALL' %} (litera {{ selected_letter }}: {{ total_plants }} specii){% endif %}{% if page and page > 1 %} - pagina {{ page }}{% endif %}: denumire științifică în latină, origine, lumină, udare, temperatură, substrat și fertilizare recomandată.{% endif %}{% endblock %}
+{% block canonical_url %}{{ canonical_page_url }}{% if page and page > 1 %}?pagina={{ page }}{% endif %}{% endblock %}
+{% block structured_data %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (site_base_url ~ url_for('home')) | tojson }}},
+        {"@type": "ListItem", "position": 2, "name": "Plante A-Z", "item": {{ (site_base_url ~ url_for('plants_az')) | tojson }}}{% if active_plant_category %},
+        {"@type": "ListItem", "position": 3, "name": {{ (active_plant_category.display_name or active_plant_category.name) | tojson }}, "item": {{ canonical_page_url | tojson }}}
+        {% elif selected_letter and selected_letter != 'ALL' %},
+        {"@type": "ListItem", "position": 3, "name": {{ ('Litera ' ~ selected_letter) | tojson }}, "item": {{ canonical_page_url | tojson }}}
+        {% endif %}
+      ]
+    },
+    {
+      "@type": "CollectionPage",
+      "@id": {{ (canonical_page_url ~ ('?pagina=' ~ page if (page and page > 1) else '')) | tojson }},
+      "name": {{ (active_plant_category.title if active_plant_category else ('Plante de la Litera ' ~ selected_letter if (selected_letter and selected_letter != 'ALL') else 'Enciclopedia Plantelor de la A la Z')) | tojson }},
+      "description": {{ (active_plant_category.short_desc if active_plant_category else 'Catalogul enciclopedic complet cu ' ~ total_catalog_plants ~ ' specii botanice: plante de apartament, perene, arbuști, conifere, arbori, cactuși și suculente, plante de balcon, anuale, legume și plante aromatice.') | tojson }},
+      "url": {{ (canonical_page_url ~ ('?pagina=' ~ page if (page and page > 1) else '')) | tojson }},
+      "inLanguage": "ro-RO",
+      "isPartOf": {"@id": "{{ site_base_url }}/#website"},
+      "mainEntity": {
+        "@type": "ItemList",
+        "numberOfItems": {{ total_plants }},
+        "itemListElement": [
+          {% for plant in plants %}
+          {
+            "@type": "ListItem",
+            "position": {{ (page - 1) * 24 + loop.index }},
+            "name": {{ (plant.name ~ (' (' ~ plant.latin_name ~ ')' if plant.latin_name else '')) | tojson }},
+            "url": {{ (site_base_url ~ url_for('plant_detail', plant_id=plant.id)) | tojson }}
+          }{% if not loop.last %},{% endif %}
+          {% endfor %}
+        ]
+      }
+    }
+  ]
+}
+</script>
+{% endblock %}
 
 {% block content %}
 <div class="space-y-6"
@@ -11,8 +55,8 @@
      data-az-base-url="{{ url_for('plants_az') }}">
 
     <!-- Header, Breadcrumb, Short Description & Search/Filter Controls -->
-    <div class="bg-white rounded-3xl p-5 sm:p-7 border border-stone-200 shadow-xs space-y-5">
-        <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+    <div class="bg-white rounded-3xl p-5 sm:p-7 border border-stone-200 shadow-xs space-y-3.5">
+        <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div class="space-y-1.5">
                 <!-- Clickable Breadcrumb -->
                 <nav aria-label="Breadcrumb" class="text-xs text-stone-400 flex flex-wrap items-center gap-1.5">
@@ -21,7 +65,7 @@
                     {% if active_plant_category %}
                     <a href="{{ url_for('plants_az') }}" class="hover:text-botanic-700 transition-colors">Plante A-Z</a>
                     <span>/</span>
-                    <span class="text-stone-700 font-semibold">{{ active_plant_category.name }}</span>
+                    <span class="text-stone-700 font-semibold">{{ active_plant_category.display_name or active_plant_category.name }}</span>
                     {% elif selected_letter and selected_letter != 'ALL' %}
                     <a href="{{ url_for('plants_az') }}" class="hover:text-botanic-700 transition-colors">Plante A-Z</a>
                     <span>/</span>
@@ -45,15 +89,6 @@
                     </span>
                     {% endif %}
                 </h1>
-
-                <!-- Short 1-2 line description -->
-                <p id="az-page-short-desc" class="text-xs sm:text-sm text-stone-600 leading-relaxed max-w-3xl text-justify">
-                    {% if active_plant_category %}
-                        {{ active_plant_category.short_desc }}
-                    {% else %}
-                        Catalogul enciclopedic complet de specii florale, plante de apartament, perene, arbuști, conifere și arbori ornamentali, cu ghid de îngrijire și substraturi recomandate.
-                    {% endif %}
-                </p>
             </div>
 
             <!-- Search & Category Filter Form -->
@@ -75,7 +110,7 @@
                     <option value="{{ pc.name }}"
                             data-url="{{ url_for('plants_az', cat_slug=pc.slug) }}"
                             {% if (active_plant_category and active_plant_category.slug == pc.slug) or selected_subtype == pc.name %}selected{% endif %}>
-                        {{ pc.name }} ({{ pc.count }})
+                        {{ pc.display_name or pc.name }} ({{ pc.count }})
                     </option>
                     {% endfor %}
                 </select>
@@ -85,6 +120,15 @@
                 </button>
             </form>
         </div>
+
+        <!-- Full-Width Short Description across the entire card -->
+        <p id="az-page-short-desc" class="text-xs sm:text-sm text-stone-600 leading-relaxed w-full text-justify">
+            {% if active_plant_category %}
+                {{ active_plant_category.short_desc }}
+            {% else %}
+                Catalogul enciclopedic complet cu {{ total_catalog_plants }} specii: plante de apartament, perene, arbuști, conifere, arbori, cactuși și plante suculente, plante de balcon și terase, anuale, legume și plante aromatice, cu ghid de îngrijire și substraturi recomandate.
+            {% endif %}
+        </p>
 
         <!-- Plant Category Quick-Select Pills -->
         <div class="pt-3 border-t border-stone-100">
@@ -99,7 +143,7 @@
                 {% for pc in plant_categories_nav %}
                 <a href="{{ url_for('plants_az', cat_slug=pc.slug) }}"
                    class="px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 shrink-0 whitespace-nowrap {% if active_plant_category and active_plant_category.slug == pc.slug %}bg-botanic-700 text-white shadow-xs{% else %}bg-stone-100 text-stone-700 hover:bg-botanic-50 hover:text-botanic-800{% endif %}">
-                    <span>{{ pc.name }}</span>
+                    <span>{{ pc.display_name or pc.name }}</span>
                     <span class="text-[10px] opacity-75">({{ pc.count }})</span>
                 </a>
                 {% endfor %}
@@ -132,7 +176,7 @@
     <div id="az-filter-status-bar" class="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 px-2">
         <span id="az-filter-status-text">
             Se afișează <strong>{{ plants|length }}</strong> din <strong>{{ total_plants }}</strong> plante găsite
-            {% if active_plant_category %}în categoria <strong>„{{ active_plant_category.name }}”</strong>{% endif %}
+            {% if active_plant_category %}în categoria <strong>„{{ active_plant_category.display_name or active_plant_category.name }}”</strong>{% endif %}
             {% if selected_letter and selected_letter != 'ALL' %}pentru litera <strong>„{{ selected_letter }}”</strong>{% endif %}
             {% if search_query %}după termenul <strong>„{{ search_query }}”</strong>{% endif %}
             (din totalul de <strong>{{ total_catalog_plants }}</strong> specii din catalog)
@@ -154,7 +198,8 @@
                     <!-- Thumbnail -->
                     <a href="{{ url_for('plant_detail', plant_id=plant.id) }}" class="block w-full h-44 bg-stone-50 rounded-2xl overflow-hidden mb-3.5 flex items-center justify-center relative border border-stone-100">
                         {% if plant.images and plant.images|length > 0 %}
-                        <img src="{{ plant.images[0] }}" alt="{{ plant.name }}" 
+                        <img src="{{ plant.images[0] }}" alt="{{ plant.name }}{% if plant.latin_name %} ({{ plant.latin_name }}){% endif %} - {{ plant.category or 'Plante A-Z' }}" 
+                             width="400" height="300"
                              loading="lazy" decoding="async"
                              data-fallback="{{ plant.images[1] if plant.images|length > 1 else '' }}"
                              class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -235,7 +280,7 @@
         {% if total_pages > 1 %}
         <div id="az-pagination-bar" class="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 pt-6">
             {% if page > 1 %}
-            <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, pagina=page-1) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=page-1) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=page-1) }}{% endif %}" 
+            <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, q=search_query or None, pagina=page-1) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=page-1) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=page-1) }}{% endif %}" 
                class="px-4 py-2 rounded-xl bg-white border border-stone-200 text-stone-700 hover:bg-stone-50 text-xs font-semibold">
                 &larr; Anterior
             </a>
@@ -243,7 +288,7 @@
 
             {% for p_num in range(1, total_pages + 1) %}
                 {% if p_num == page or (p_num <= 3) or (p_num >= total_pages - 1) or (p_num >= page - 1 and p_num <= page + 1) %}
-                <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, pagina=p_num) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=p_num) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=p_num) }}{% endif %}" 
+                <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, q=search_query or None, pagina=p_num) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=p_num) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=p_num) }}{% endif %}" 
                    class="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-semibold transition-all {% if p_num == page %}bg-botanic-700 text-white shadow-xs{% else %}bg-white border border-stone-200 text-stone-700 hover:bg-stone-50{% endif %}">
                     {{ p_num }}
                 </a>
@@ -255,7 +300,7 @@
             {% endfor %}
 
             {% if page < total_pages %}
-            <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, pagina=page+1) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=page+1) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=page+1) }}{% endif %}" 
+            <a href="{% if active_plant_category %}{{ url_for('plants_az', cat_slug=active_plant_category.slug, q=search_query or None, pagina=page+1) }}{% elif selected_letter %}{{ url_for('plants_az', letter=selected_letter, q=search_query or None, pagina=page+1) }}{% else %}{{ url_for('plants_az', q=search_query or None, pagina=page+1) }}{% endif %}" 
                class="px-4 py-2 rounded-xl bg-white border border-stone-200 text-stone-700 hover:bg-stone-50 text-xs font-semibold">
                 Următor &rarr;
             </a>
@@ -301,7 +346,7 @@
         </div>
         <div class="prose prose-stone max-w-none text-xs sm:text-sm text-stone-600 leading-relaxed space-y-3 text-justify">
             <p>
-                <strong>Enciclopedia Plantelor de la A la Z</strong> reunește <strong>{{ total_catalog_plants }} specii botanice</strong> cultivate în România — de la plante de apartament decorative prin frunze sau flori, până la plante perene de grădină, arbuști ornamentali, conifere, arbori și flori de balcon. Fiecare fișă botanică include denumirea științifică în latină, originea, cerințele de lumină, temperatură, udare și înmulțire, precum și recomandări directe de pământ de flori și soluții nutritive compatibile.
+                <strong>Enciclopedia Plantelor de la A la Z</strong> reunește <strong>{{ total_catalog_plants }} specii botanice</strong> cultivate în România — de la plante de apartament decorative prin frunze sau flori, cactuși și plante suculente, până la plante perene de grădină, arbuști ornamentali, conifere, arbori, flori anuale, plante de balcon și terase, precum și legume și plante aromatice. Fiecare fișă botanică include denumirea științifică în latină, originea, cerințele de lumină, temperatură, udare și înmulțire, precum și recomandări directe de pământ de flori și soluții nutritive compatibile.
             </p>
             <h3 class="text-sm sm:text-base font-serif font-bold text-stone-900 pt-2">Alege categoria botanică dorită pentru sfaturi specifice:</h3>
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1 not-prose">
@@ -309,7 +354,7 @@
                 <a href="{{ url_for('plants_az', cat_slug=pc.slug) }}"
                    class="p-3.5 rounded-2xl bg-stone-50 hover:bg-botanic-50 border border-stone-200 hover:border-botanic-300 transition-all group">
                     <div class="flex items-center justify-between">
-                        <span class="font-bold text-xs sm:text-sm text-stone-900 group-hover:text-botanic-800">{{ pc.name }}</span>
+                        <span class="font-bold text-xs sm:text-sm text-stone-900 group-hover:text-botanic-800">{{ pc.display_name or pc.name }}</span>
                         <span class="text-[11px] font-bold bg-botanic-100 text-botanic-800 px-2 py-0.5 rounded-full">{{ pc.count }} specii</span>
                     </div>
                     <p class="text-[11px] text-stone-500 mt-1 line-clamp-2">{{ pc.short_desc }}</p>
@@ -340,7 +385,7 @@ function handlePlantCategorySelect(selectEl) {
     var params = new URLSearchParams(window.location.search);
     var q = (params.get('q') || '').trim();
     var subtip = (params.get('subtip') || '').trim();
-    var pageParam = parseInt(params.get('pagina') || '1', 10);
+    var pageParam = parseInt(params.get('pagina') || params.get('page') || '1', 10);
     if (isNaN(pageParam) || pageParam < 1) pageParam = 1;
 
     // Run client-side rendering whenever ?q= is present, or on static pages when ?pagina= > 1 or ?subtip= is used
@@ -373,15 +418,11 @@ function handlePlantCategorySelect(selectEl) {
     if (mCat) pathCatSlug = mCat[1].toLowerCase();
 
     var catSlugToName = {
-        'plante-de-apartament': 'Plante de apartament',
-        'perene': 'Perene',
-        'arbusti': 'Arbusti',
-        'conifere': 'Conifere',
-        'arbori': 'Arbori',
-        'plante-de-balcon-si-terase': 'Plante de balcon si terase',
-        'anuale': 'Anuale'
+        {% for pc in plant_categories_meta %}
+        {{ pc.slug | tojson }}: {{ pc.name | tojson }}{% if not loop.last %},{% endif %}
+        {% endfor %}
     };
-    var effectiveCat = subtip || (pathCatSlug ? (catSlugToName[pathCatSlug] || '') : '');
+    var effectiveCat = subtip || (pathCatSlug ? (catSlugToName[pathCatSlug] || '') : '') || {{ (active_plant_category.name if active_plant_category else '') | tojson }};
 
     fetch(searchJsonUrl)
         .then(function(r) { return r.json(); })

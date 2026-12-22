@@ -1,0 +1,36 @@
+DirectoryIndex index.html
+Options -Indexes
+
+# --- Securitate planteonline.ro: inceput ---
+<FilesMatch "\.(py|pyc|pyo|json|db|sqlite|sqlite3|log|env|bak|old|sql|sh|ini|cfg)$">
+    Require all denied
+</FilesMatch>
+<Files "requirements.txt">
+    Require all denied
+</Files>
+RewriteEngine On
+RewriteRule ^(data|import_produse|__pycache__|instance|venv|\.venv|\.git|logs)(/|$) - [F,L]
+# --- Securitate planteonline.ro: sfarsit ---
+
+# Preserve SSL DCV validation paths and robots.txt
+RewriteCond %{REQUEST_URI} ^/\.well-known/ [NC,OR]
+RewriteCond %{REQUEST_URI} ^/robots\.txt$ [NC]
+RewriteRule ^ - [L]
+
+# Server-side blocking for AI Training / Bulk Scraper Bots (matches robots.txt)
+RewriteCond %{HTTP_USER_AGENT} (GPTBot|Google-Extended|ClaudeBot|anthropic-ai|Applebot-Extended|CCBot|Bytespider|Meta-ExternalAgent|FacebookBot|Amazonbot) [NC]
+RewriteRule ^ - [F,L]
+
+# Force HTTPS
+RewriteCond %{HTTPS} !=on
+RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
+
+# Legacy PHP 301 Redirects
+RewriteRule ^index\.php$ / [R=301,L]
+RewriteRule ^calendar\.php$ /calendar/ [R=301,L]
+RewriteRule ^articole\.php$ /articole/ [R=301,L]
+RewriteRule ^plante\.php$ /plante-az/ [R=301,L]
+RewriteRule ^despre_noi\.php$ /despre-noi/ [R=301,L]
+RewriteRule ^despre\.php$ /despre-noi/ [R=301,L]
+RewriteRule ^2(/.*)?$ / [R=301,L]
+RewriteRule ^0_old(/.*)?$ / [R=301,L]

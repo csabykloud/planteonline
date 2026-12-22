@@ -18,9 +18,9 @@
         "@type": "Product",
         "name": {{ prod.name | tojson }},
         "brand": {"@type": "Brand", "name": {{ (prod.brand or 'Florasol') | tojson }}},
-        "description": {{ (prod.description or '')[:300] | tojson }},
-        "image": {{ (request.url_root.rstrip('/') ~ prod.image_url) | tojson if prod.image_url else '""' }},
-        "url": {{ (request.url_root.rstrip('/') ~ url_for('product_detail', product_id=prod.id)) | tojson }}
+        "description": {{ (prod.descriere_scurta or (prod.description or '')[:300]) | tojson }},
+        "image": {{ (site_base_url ~ prod.image_url) | tojson if prod.image_url else '""' }},
+        "url": {{ (site_base_url ~ url_for('product_detail', product_id=prod.id)) | tojson }}
       }
     }{% if not loop.last %},{% endif %}
     {% endfor %}
@@ -111,7 +111,8 @@
                     <!-- Image with Light Botanical Capsule Badge -->
                     <div class="w-full h-36 bg-stone-50 rounded-xl overflow-hidden mb-2.5 flex items-center justify-center relative">
                         {% if p.image %}
-                        <img src="{{ p.image }}" alt="{{ p.name }}" 
+                        <img src="{{ p.image }}" alt="{{ p.name }}{% if p.latin_name %} ({{ p.latin_name }}){% endif %} - {{ p.category or 'Plante A-Z' }}" 
+                             width="300" height="225"
                              loading="lazy" decoding="async"
                              data-fallback="{{ p.fallback_image }}"
                              class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"

@@ -2,6 +2,33 @@
 
 {% block title %}{% if current_category %}{{ current_category }} - Articole & Ghiduri PlanteOnline{% else %}Articole & Ghiduri Horticole - Plante de Interior, Exterior & Întreținere | PlanteOnline{% endif %}{% endblock %}
 {% block meta_description %}{% if current_category %}Articole și sfaturi practice din categoria {{ current_category }}: îngrijire, udare, substraturi din turbă și fertilizare pentru plante sănătoase.{% else %}Peste {{ total_all_articles }} articole și ghiduri practice de horticultură: îngrijirea plantelor de apartament și grădină, substraturi, fertilizare și protecția plantelor.{% endif %}{% endblock %}
+{% block structured_data %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (site_base_url ~ url_for('home')) | tojson }}},
+        {"@type": "ListItem", "position": 2, "name": "Articole", "item": {{ (site_base_url ~ url_for('articles_list')) | tojson }}}{% if current_category %},
+        {"@type": "ListItem", "position": 3, "name": {{ current_category | tojson }}, "item": {{ canonical_page_url | tojson }}}
+        {% endif %}
+      ]
+    },
+    {
+      "@type": "CollectionPage",
+      "@id": {{ canonical_page_url | tojson }},
+      "name": {{ (current_category ~ ' - Articole & Ghiduri Horticole' if current_category else 'Articole & Ghiduri Horticole PlanteOnline.ro') | tojson }},
+      "description": {{ ('Articole și sfaturi practice din categoria ' ~ current_category if current_category else 'Ghiduri practice de horticultură: îngrijirea plantelor de apartament și grădină, substraturi, fertilizare și protecția plantelor.') | tojson }},
+      "url": {{ canonical_page_url | tojson }},
+      "inLanguage": "ro-RO",
+      "isPartOf": {"@id": "{{ site_base_url }}/#website"}
+    }
+  ]
+}
+</script>
+{% endblock %}
 
 {% block content %}
 <div class="space-y-8">
@@ -71,8 +98,8 @@
                         {{ art.category }}
                     </a>
                     <span class="text-stone-400 flex items-center">
-                        <i data-lucide="clock" class="w-3.5 h-3.5 mr-1 inline"></i>
-                        {{ art.date }}
+                        <i data-lucide="calendar" class="w-3.5 h-3.5 mr-1 inline"></i>
+                        Actualizat: {{ art.date }}
                     </span>
                 </div>
 

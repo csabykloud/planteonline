@@ -1,7 +1,35 @@
 {% extends "base.html" %}
 
-{% block title %}Calendarul Grădinarului - Luna {{ current_info.month_name }} ({{ current_info.season }}) | PlanteOnline{% endblock %}
-{% block meta_description %}Calendarul grădinarului pentru luna {{ current_info.month_name }}: lucrări în grădină, balcon și apartament. {{ (current_info.summary or '')[:140] }}{% endblock %}
+{% block title %}Calendarul Grădinarului - Luna {{ current_info.month_name }} ({{ current_info.season }}) | PlanteOnline.ro{% endblock %}
+{% block meta_description %}Calendarul grădinarului pentru luna {{ current_info.month_name }}: lucrări în grădină, balcon și apartament adaptate climei din România. {{ (current_info.subtitle or current_info.summary or '')[:140] }}{% endblock %}
+{% block canonical_url %}{% if request.path == '/calendar' and not request.args.get('luna') %}{{ canonical_page_url }}{% else %}{{ site_base_url ~ url_for('calendar_view', luna=selected_month) }}{% endif %}{% endblock %}
+{% block structured_data %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Acasă", "item": {{ (site_base_url ~ url_for('home')) | tojson }}},
+        {"@type": "ListItem", "position": 2, "name": "Calendarul Grădinarului", "item": {{ (site_base_url ~ url_for('calendar_view')) | tojson }}},
+        {"@type": "ListItem", "position": 3, "name": {{ ('Luna ' ~ current_info.month_name) | tojson }}, "item": {{ (site_base_url ~ url_for('calendar_view', luna=selected_month)) | tojson }}}
+      ]
+    },
+    {
+      "@type": "Article",
+      "@id": {{ (site_base_url ~ url_for('calendar_view', luna=selected_month) ~ '#article') | tojson }},
+      "headline": {{ ('Calendarul Grădinarului - Luna ' ~ current_info.month_name ~ ': Lucrări în Grădină, Balcon și Apartament') | tojson }},
+      "description": {{ (current_info.subtitle or current_info.summary or ('Ghid complet de lucrări horticole pentru luna ' ~ current_info.month_name ~ ' în România.')) | tojson }},
+      "inLanguage": "ro-RO",
+      "author": {"@type": "Organization", "name": "Specialiștii PlanteOnline.ro"},
+      "publisher": {"@id": "{{ site_base_url }}/#organization"},
+      "mainEntityOfPage": {{ (site_base_url ~ url_for('calendar_view', luna=selected_month)) | tojson }}
+    }
+  ]
+}
+</script>
+{% endblock %}
 
 {% block content %}
 <div class="space-y-8">
@@ -112,7 +140,7 @@
             </h3>
             
             <div class="text-stone-600 font-sans text-xs sm:text-sm leading-relaxed text-justify w-full">
-                {{ current_info.full_content|format_article|safe }}
+                {{ (calendar_full_html or (current_info.full_content|format_article))|safe }}
             </div>
         </div>
 
@@ -127,6 +155,174 @@
         </div>
 
     </article>
+
+    <!-- 1. Szekció: Articole și Ghiduri recomandate în această lună -->
+    {% if recommended_calendar_articles %}
+    <section class="bg-white rounded-3xl p-6 sm:p-8 border border-stone-200 shadow-xs space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-4">
+            <div>
+                <span class="text-xs font-bold text-botanic-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <i data-lucide="book-open" class="w-3.5 h-3.5 text-botanic-600"></i>
+                    <span>Lectură &amp; Sfaturi Practice — {{ current_info.month_name }}</span>
+                </span>
+                <h2 class="text-xl sm:text-2xl font-serif font-bold text-stone-900 mt-0.5">
+                    Articole și Ghiduri recomandate în această lună
+                </h2>
+                <p class="text-xs sm:text-sm text-stone-500 mt-0.5">
+                    Ghiduri horticole verificate pentru lucrările esențiale ale lunii {{ current_info.month_name }}:
+                </p>
+            </div>
+            <a href="{{ url_for('articles_list') }}" class="text-xs font-bold text-botanic-700 hover:underline flex items-center shrink-0">
+                <span>Toate articolele</span>
+                <i data-lucide="arrow-right" class="w-3.5 h-3.5 ml-1"></i>
+            </a>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {% for art in recommended_calendar_articles %}
+            <a href="{{ url_for('article_detail', article_id=art.id) }}"
+               class="bg-stone-50/80 hover:bg-white rounded-2xl p-4 border border-stone-200/90 hover:border-botanic-400 hover:shadow-md transition-all flex flex-col justify-between group">
+                <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="px-2.5 py-0.5 bg-botanic-100 text-botanic-800 text-[10px] font-bold rounded-full truncate">
+                            {{ art.category or 'Horticultură' }}
+                        </span>
+                        {% if art.date %}
+                        <span class="text-[10px] text-stone-400 shrink-0">{{ art.date }}</span>
+                        {% endif %}
+                    </div>
+                    <h3 class="text-sm font-serif font-bold text-stone-900 group-hover:text-botanic-700 transition-colors leading-snug line-clamp-2">
+                        {{ art.title }}
+                    </h3>
+                    <p class="text-xs text-stone-500 line-clamp-3 leading-relaxed text-justify">
+                        {{ ((art.summary or art.content or '') | striptags | replace('\n', ' '))[:145] }}...
+                    </p>
+                </div>
+                <div class="pt-3 mt-3 border-t border-stone-200/70 flex items-center justify-between text-xs font-semibold text-botanic-700">
+                    <span>Citește ghidul</span>
+                    <i data-lucide="arrow-right" class="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform"></i>
+                </div>
+            </a>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
+
+    <!-- 2. Szekció: Categorii și Plante relevante în această lună (Interior & Balcon vs Exterior & Grădină) -->
+    <section class="bg-white rounded-3xl p-6 sm:p-8 border border-stone-200 shadow-xs space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-4">
+            <div>
+                <span class="text-xs font-bold text-botanic-600 uppercase tracking-wider flex items-center gap-1.5">
+                    <i data-lucide="sprout" class="w-3.5 h-3.5 text-botanic-600"></i>
+                    <span>Enciclopedia Botanică A–Z</span>
+                </span>
+                <h2 class="text-xl sm:text-2xl font-serif font-bold text-stone-900 mt-0.5">
+                    Categorii și Plante relevante în această lună
+                </h2>
+                <p class="text-xs sm:text-sm text-stone-500 mt-0.5">
+                    Accesează rapid cele 9 categorii botanice și fișele de îngrijire actuale pentru luna {{ current_info.month_name }}:
+                </p>
+            </div>
+            <a href="{{ url_for('plants_az') }}" class="text-xs font-bold text-botanic-700 hover:underline flex items-center shrink-0">
+                <span>Toate plantele A–Z ({{ total_catalog_plants }})</span>
+                <i data-lucide="arrow-right" class="w-3.5 h-3.5 ml-1"></i>
+            </a>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+            <!-- Left Column: Exterior & Grădină -->
+            <div class="bg-[#E8F5E9]/70 border border-emerald-200/80 rounded-3xl p-5 sm:p-6 space-y-5">
+                <div class="flex items-center space-x-2.5 text-emerald-950 font-bold text-sm">
+                    <span class="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                        <i data-lucide="trees" class="w-4 h-4"></i>
+                    </span>
+                    <span>Exterior &amp; Grădină</span>
+                </div>
+
+                <!-- Exterior Categories (6 categories) -->
+                <div class="space-y-2">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-800/80">Categorii recomandate:</div>
+                    <div class="flex flex-wrap gap-2">
+                        {% for cat in exterior_categories %}
+                        <a href="{{ url_for('plants_az', cat_slug=cat.slug) }}"
+                           class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-700 text-stone-800 hover:text-white border border-emerald-200/90 text-xs font-semibold shadow-2xs transition-colors">
+                            <span>{{ cat.display_name or cat.name }}</span>
+                            <span class="text-[10px] opacity-75">({{ cat.count }})</span>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <!-- Exterior Relevant Species -->
+                <div class="space-y-2">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-800/80">Specii actuale în {{ current_info.month_name }}:</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {% for pl in calendar_exterior_plants %}
+                        <a href="{{ url_for('plant_detail', plant_id=pl.id) }}"
+                           class="flex items-center gap-2.5 p-2 rounded-xl bg-white hover:bg-emerald-50/70 border border-emerald-200/70 hover:border-emerald-400 transition-all group">
+                            {% if pl.images and pl.images|length > 0 %}
+                            <img src="{{ pl.images[0] }}" alt="{{ pl.name }}{% if pl.latin_name %} ({{ pl.latin_name }}){% endif %}" width="80" height="80" loading="lazy" decoding="async"
+                                 class="w-10 h-10 rounded-lg object-cover shrink-0 border border-stone-100">
+                            {% endif %}
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs font-bold text-stone-900 group-hover:text-emerald-800 truncate">{{ pl.name }}</div>
+                                <div class="text-[10px] text-stone-500 truncate">{{ pl.category }}</div>
+                            </div>
+                            <i data-lucide="chevron-right" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: Interior & Balcon -->
+            <div class="bg-[#F7F9F2] border border-[#DFE8D3] rounded-3xl p-5 sm:p-6 space-y-5">
+                <div class="flex items-center space-x-2.5 text-[#2D3E24] font-bold text-sm">
+                    <span class="w-8 h-8 rounded-xl bg-[#5A7341] text-white flex items-center justify-center shadow-xs shrink-0">
+                        <i data-lucide="flower-2" class="w-4 h-4"></i>
+                    </span>
+                    <span>Interior &amp; Balcon</span>
+                </div>
+
+                <!-- Interior Categories (3 categories) -->
+                <div class="space-y-2">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-[#4A6134]">Categorii recomandate:</div>
+                    <div class="flex flex-wrap gap-2">
+                        {% for cat in interior_categories %}
+                        <a href="{{ url_for('plants_az', cat_slug=cat.slug) }}"
+                           class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#5A7341] text-stone-800 hover:text-white border border-[#DFE8D3] text-xs font-semibold shadow-2xs transition-colors">
+                            <span>{{ cat.display_name or cat.name }}</span>
+                            <span class="text-[10px] opacity-75">({{ cat.count }})</span>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <!-- Interior Relevant Species -->
+                <div class="space-y-2">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-[#4A6134]">Specii actuale în {{ current_info.month_name }}:</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {% for pl in calendar_interior_plants %}
+                        <a href="{{ url_for('plant_detail', plant_id=pl.id) }}"
+                           class="flex items-center gap-2.5 p-2 rounded-xl bg-white hover:bg-[#EFF4E8] border border-[#DFE8D3] hover:border-[#5A7341]/50 transition-all group">
+                            {% if pl.images and pl.images|length > 0 %}
+                            <img src="{{ pl.images[0] }}" alt="{{ pl.name }}{% if pl.latin_name %} ({{ pl.latin_name }}){% endif %}" width="80" height="80" loading="lazy" decoding="async"
+                                 class="w-10 h-10 rounded-lg object-cover shrink-0 border border-stone-100">
+                            {% endif %}
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs font-bold text-stone-900 group-hover:text-[#2D3E24] truncate">{{ pl.name }}</div>
+                                <div class="text-[10px] text-stone-500 truncate">{{ pl.category }}</div>
+                            </div>
+                            <i data-lucide="chevron-right" class="w-3.5 h-3.5 text-[#5A7341] shrink-0"></i>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </section>
 
 </div>
 {% endblock %}

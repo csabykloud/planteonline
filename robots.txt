@@ -1,21 +1,117 @@
-User-agent: *
+# ============================================================================
+# PlanteOnline.ro - robots.txt
+# Keresőmotorok, AI Answer Engine-ek és AI Training Botok szabályozása
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# 1. Ismert keresőmotorok (Known Search Crawlers) - Teljes hozzáférés
+# ----------------------------------------------------------------------------
+User-agent: Googlebot
 Allow: /
 Disallow: /admin
 Disallow: /api/upload
 
-User-agent: GPTBot
+User-agent: Bingbot
 Allow: /
+Disallow: /admin
+Disallow: /api/upload
 
+User-agent: DuckDuckBot
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Applebot
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Yandex
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Baiduspider
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+# ----------------------------------------------------------------------------
+# 2. AI Answer Engine-ek (Élő keresés, hivatkozás és válaszadás) - Engedélyezve
+# ----------------------------------------------------------------------------
 User-agent: OAI-SearchBot
 Allow: /
+Disallow: /admin
+Disallow: /api/upload
 
-User-agent: Google-Extended
+User-agent: ChatGPT-User
 Allow: /
+Disallow: /admin
+Disallow: /api/upload
 
 User-agent: PerplexityBot
 Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Perplexity-User
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+User-agent: Claude-User
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+# ----------------------------------------------------------------------------
+# 3. AI Learning / Training Engine-ek és tömeges adatgyűjtők - Blokkolva
+# ----------------------------------------------------------------------------
+User-agent: GPTBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
 
 User-agent: ClaudeBot
-Allow: /
+Disallow: /
 
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: FacebookBot
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
+
+# ----------------------------------------------------------------------------
+# 4. Minden más (ismeretlen) bot lassítása (Throttling: 10 mp / kérés)
+# ----------------------------------------------------------------------------
+User-agent: *
+Crawl-delay: 10
+Allow: /
+Disallow: /admin
+Disallow: /api/upload
+
+# ----------------------------------------------------------------------------
+# 5. XML Sitemap
+# ----------------------------------------------------------------------------
 Sitemap: https://www.planteonline.ro/sitemap.xml

@@ -4,28 +4,84 @@ import random
 import datetime
 import time
 import re
+import hmac
+import secrets
 import urllib.parse
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, session, abort, Response
 from markupsafe import escape
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.middleware.proxy_fix import ProxyFix
 from functools import wraps
 from recommendation_engine import recommend_products_for_plant, recommend_for_article
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('PLANTEONLINE_SECRET_KEY', 'planteonline-secret-key-modern-2026-hardened-9f8e7d6c')
+_secret_key = os.environ.get('PLANTEONLINE_SECRET_KEY', '').strip()
+if not _secret_key:
+    raise RuntimeError(
+        "PLANTEONLINE_SECRET_KEY environment variable is required. "
+        "Refusing to start without a configured secret key."
+    )
+app.secret_key = _secret_key
+# Trust 1 reverse-proxy hop (LiteSpeed/Apache/Cloudflare) for accurate client IP & scheme
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-# Hardened Session Cookie Configuration
+# Canonical fixed base URL (never derived from request.host)
+SITE_BASE_URL = "https://planteonline.ro"
+REDIRECT_HOSTS_TO_APEX = {'www.planteonline.ro', 'vitaflora.ro', 'www.vitaflora.ro'}
+
+# --- CSRF PROTECTION (Admin Forms & Admin AJAX Endpoints) ---
+CSRF_PROTECTED_API_PATHS = {'/api/upload', '/api/plant/suggest-products', '/api/plant/autofill'}
+
+def get_csrf_token():
+    token = session.get('_csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['_csrf_token'] = token
+    return token
+
+app.jinja_env.globals['csrf_token'] = get_csrf_token
+
+@app.before_request
+def verify_csrf_on_admin_post():
+    if request.method != 'POST':
+        return None
+    path = request.path or ''
+    if path.startswith('/admin/') or path in CSRF_PROTECTED_API_PATHS:
+        expected = session.get('_csrf_token')
+        provided = (
+            request.form.get('csrf_token')
+            or request.headers.get('X-CSRFToken')
+            or request.headers.get('X-CSRF-Token')
+            or ''
+        )
+        if not expected or not provided or not hmac.compare_digest(str(expected), str(provided)):
+            if path.startswith('/api/'):
+                return jsonify({'success': False, 'error': 'Token CSRF invalid sau expirat. Reîncărcați pagina.'}), 400
+            flash('Sesiunea formularului a expirat (CSRF). Vă rugăm să reîncărcați pagina și să încercați din nou.', 'danger')
+            safe_ref = request.referrer if is_safe_redirect_url(request.referrer) else url_for('admin_login')
+            return redirect(safe_ref), 400
+    return None
+
+# Production vs local development mode (defaults strictly to production)
+IS_PRODUCTION = (
+    os.environ.get('FLASK_ENV', 'production').lower() != 'development'
+    and os.environ.get('PLANTEONLINE_DEV', '0') != '1'
+)
+
+# Hardened Session Cookie & Production Configuration
 app.config.update(
+    DEBUG=False,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
-    SESSION_COOKIE_SECURE=os.environ.get('HTTPS_ENABLED', '0') == '1',
+    SESSION_COOKIE_SECURE=True if IS_PRODUCTION else (os.environ.get('HTTPS_ENABLED', '0') == '1'),
     PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=8),
-    TEMPLATES_AUTO_RELOAD=True
+    TEMPLATES_AUTO_RELOAD=not IS_PRODUCTION,
 )
-app.jinja_env.auto_reload = True
+app.jinja_env.auto_reload = not IS_PRODUCTION
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), 'data')
+LOG_DIR = os.environ.get('PLANTEONLINE_LOG_DIR', os.path.join(os.path.dirname(__file__), 'logs'))
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'static', 'uploads')
 IMPORT_DIR = os.path.join(os.path.dirname(__file__), 'import_produse')
 PRODUSE_DIR = os.path.join(IMPORT_DIR, 'produse_recomandate')
@@ -39,7 +95,7 @@ FORBIDDEN_DOUBLE_EXT_PATTERN = re.compile(
     re.IGNORECASE
 )
 
-for d in [DATA_DIR, UPLOAD_FOLDER, IMPORT_DIR, PRODUSE_DIR, SHOWCASE_DIR, PDF_DIR]:
+for d in [DATA_DIR, LOG_DIR, UPLOAD_FOLDER, IMPORT_DIR, PRODUSE_DIR, SHOWCASE_DIR, PDF_DIR]:
     os.makedirs(d, exist_ok=True)
 
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
@@ -278,6 +334,23 @@ LEGACY_PHP_REDIRECTS = {
     '/despre.php': '/despre-noi',
 }
 
+# --- BOT ACCESS CONTROL & UNKNOWN BOT THROTTLING (10s) ---
+ALLOWED_BOT_UAS = (
+    'googlebot', 'bingbot', 'duckduckbot', 'applebot', 'yandex', 'baiduspider',
+    'oai-searchbot', 'chatgpt-user', 'perplexitybot', 'perplexity-user',
+    'claude-searchbot', 'claude-user'
+)
+BLOCKED_TRAINING_BOT_UAS = (
+    'gptbot', 'google-extended', 'claudebot', 'anthropic-ai', 'applebot-extended',
+    'ccbot', 'bytespider', 'meta-externalagent', 'facebookbot', 'amazonbot'
+)
+UNKNOWN_BOT_INDICATORS = (
+    'bot', 'crawler', 'spider', 'scraper', 'python-requests', 'python-urllib',
+    'curl/', 'wget/', 'httpx', 'aiohttp', 'scrapy', 'go-http-client', 'java/'
+)
+_UNKNOWN_BOT_LAST_SEEN = {}
+UNKNOWN_BOT_THROTTLE_SECONDS = 10
+
 @app.before_request
 def security_waf_and_php_shield():
     path = request.path or ''
@@ -309,6 +382,26 @@ def security_waf_and_php_shield():
             if parsed_origin.netloc and parsed_origin.netloc != parsed_host.netloc:
                 abort(403)
 
+    # 5. Server-side AI Training Bot enforcement & Unknown Bot 10s throttling
+    if path_lower != '/robots.txt' and not path_lower.startswith('/static/'):
+        ua = (request.headers.get('User-Agent') or '').lower()
+        # Note: check 'applebot-extended' before 'applebot' and 'claudebot' before 'claude-'
+        if any(b in ua for b in BLOCKED_TRAINING_BOT_UAS):
+            abort(403)
+        is_allowed_bot = any(b in ua for b in ALLOWED_BOT_UAS)
+        if not is_allowed_bot and (not ua or any(ind in ua for ind in UNKNOWN_BOT_INDICATORS)):
+            client_ip = (request.headers.get('X-Forwarded-For') or request.remote_addr or 'unknown').split(',')[0].strip()
+            now_ts = time.time()
+            last_ts = _UNKNOWN_BOT_LAST_SEEN.get(client_ip, 0)
+            if now_ts - last_ts < UNKNOWN_BOT_THROTTLE_SECONDS:
+                resp = jsonify({'error': 'Rate limit exceeded for automated clients. Retry after 10 seconds.'})
+                resp.status_code = 429
+                resp.headers['Retry-After'] = str(UNKNOWN_BOT_THROTTLE_SECONDS)
+                return resp
+            _UNKNOWN_BOT_LAST_SEEN[client_ip] = now_ts
+            if len(_UNKNOWN_BOT_LAST_SEEN) > 5000:
+                _UNKNOWN_BOT_LAST_SEEN.clear()
+
 @app.errorhandler(404)
 def page_not_found_handler(error):
     if request.path.startswith('/api/'):
@@ -331,7 +424,8 @@ def request_entity_too_large(error):
     if request.path.startswith('/api/'):
         return jsonify({'error': 'Fișierul încărcat depășește limita maximă admisă (16 MB).'}), 413
     flash('Fișierul încărcat este prea mare! Limita maximă admisă este de 16 MB.', 'danger')
-    return redirect(request.referrer or url_for('home'))
+    safe_ref = request.referrer if is_safe_redirect_url(request.referrer) else url_for('home')
+    return redirect(safe_ref)
 
 @app.after_request
 def add_security_headers(response):
@@ -344,11 +438,33 @@ def add_security_headers(response):
     # Cross-domain policy & permissions hardening
     response.headers['X-Permitted-Cross-Domain-Policies'] = 'none'
     response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
+    response.headers['Strict-Transport-Security'] = 'max-age=31536000'
     response.headers['Content-Security-Policy'] = "frame-ancestors 'self'; object-src 'none'; base-uri 'self';"
+    response.headers['Content-Security-Policy-Report-Only'] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: https:; "
+        "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://region1.google-analytics.com; "
+        "frame-ancestors 'self'; object-src 'none'; base-uri 'self';"
+    )
     # Hide underlying server details
     response.headers.pop('Server', None)
     response.headers.pop('X-Powered-By', None)
     return response
+
+@app.before_request
+def redirect_www_to_apex():
+    host = (request.host or '').lower().split(':')[0]
+    if host in REDIRECT_HOSTS_TO_APEX:
+        path = request.full_path or '/'
+        if path.endswith('?'):
+            path = path[:-1]
+        if not path.startswith('/'):
+            path = '/' + path
+        return redirect(f"{SITE_BASE_URL}{path}", code=301)
+    return None
 
 @app.before_request
 def auto_track_visitor():
@@ -361,13 +477,17 @@ def auto_track_visitor():
         path.lower().endswith(('.php', '.phtml', '.phar', '.env'))):
         return
 
+    # Do NOT create a session cookie for anonymous public visitors (GDPR / privacy).
+    # Only record visit on external referrer or explicit UTM campaign, ignoring bots.
+    ua = (request.headers.get('User-Agent') or '').lower()
+    if any(b in ua for b in ('bot', 'crawler', 'spider', 'slurp', 'curl', 'wget', 'python', 'headless')):
+        return
+
     referrer = request.referrer or ''
     utm = request.args.get('utm_source') or request.args.get('ref') or ''
-    
-    # Track when user starts session or visits with a distinct UTM campaign
-    if 'tracked_source' not in session or utm:
+    is_internal_ref = bool(referrer and ('planteonline.ro' in referrer.lower() or '127.0.0.1' in referrer.lower()))
+    if utm or (referrer and not is_internal_ref):
         source = classify_referrer(referrer, utm)
-        session['tracked_source'] = source
         record_visit(source, path[:120], referrer)
 
 # Template filter to render articles in clean, readable typography matching product descriptions
@@ -715,78 +835,109 @@ PLANT_CATEGORIES_META = [
     {
         'slug': 'plante-de-apartament',
         'name': 'Plante de apartament',
+        'display_name': 'Plante de apartament',
         'title': 'Plante de Apartament și Interior',
         'short_desc': 'Specii decorative prin frunze și flori adaptate pentru cultivarea în ghivece, în locuințe, birouri și spații interioare.',
         'long_desc_html': (
             '<p>Categoria <strong>Plante de apartament</strong> cuprinde specii tropicale și subtropicale cultivate în ghivece pentru frunzișul lor spectaculos (<em>Ficus, Monstera, Dracaena, Dieffenbachia, Filodendron, Calathea, Schefflera, Zamioculcas, Sansevieria</em>) sau pentru înflorirea lor îndelungată în spații interioare (<em>Spatifilum, Anthurium, Afelandra, Violete africane, Orhidee Phalaenopsis, Kalanchoe, Guzmania</em>).</p>'
             '<h3>Lumină, udare și substrat recomandat pentru plantele de interior</h3>'
-            '<p>Majoritatea plantelor de cameră preferă lumina naturală intensă, dar filtrată (fără soare arzător direct pe frunze în lunile de vară), temperaturi constante între 18–25 °C și o udare moderată, lăsând stratul superior al substratului să se zvânte între două udări. La transplantare se recomandă <strong>Nutrisol Pământ de flori pentru Plante de Cameră</strong> sau <strong>Florasol / Humiflor / Plantasol Universal</strong>, iar pentru hrănirea regulată, <strong>Soluțiile Nutritive pentru Plante de Cameră și Decorative cu Frunze sau Flori (Vitaflora, Florasol, Humiflor, Nutrisol)</strong> ori batoanele fertilizante cu efect timp de 3 luni.</p>'
+            '<p>Majoritatea plantelor de cameră preferă lumina naturală intensă, dar filtrată (fără soare arzător direct pe frunze în lunile de vară), temperaturi constante între 18–25 °C și o udare moderată, lăsând stratul superior al substratului să se zvânte între două udări. La transplantare se recomandă <a href="/produs/18" class="text-botanic-700 hover:underline font-semibold">Nutrisol Pământ de flori pentru Plante de Cameră</a> sau <a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a> / <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> / <a href="/produs/20" class="text-botanic-700 hover:underline font-semibold">Plantasol Amestec turbă Universal</a>, iar pentru hrănirea regulată, <a href="/produs/13" class="text-botanic-700 hover:underline font-semibold">Nutrisol Soluție Nutritivă pentru Plante de Cameră</a>, <a href="/produs/31" class="text-botanic-700 hover:underline font-semibold">Vitaflora pentru Plante Decorative cu Frunze</a>, <a href="/produs/30" class="text-botanic-700 hover:underline font-semibold">Vitaflora pentru Plante cu Flori</a> ori <a href="/produs/3" class="text-botanic-700 hover:underline font-semibold">Batoanele Fertilizante Vitaflora</a> cu efect timp de 3 luni.</p>'
         )
     },
     {
         'slug': 'perene',
         'name': 'Perene',
+        'display_name': 'Perene',
         'title': 'Plante Perene de Grădină',
         'short_desc': 'Plante erbacee și flori perene rezistente peste iarnă, care reînfloresc an de an în straturi, borduri și rocării.',
         'long_desc_html': (
             '<p><strong>Plantele perene</strong> reprezintă coloana vertebrală a oricărei grădini ornamentale durabile. După plantare, sistemul lor radicular supraviețuiește în sol peste iarnă, regenerând în fiecare primăvară tufe mai bogate și înfloriri tot mai spectaculoase (<em>Lavandă, Hosta, Hemerocallis, Bujori, Iris, Echinacea, Rudbeckia, Phlox, Sedum, Bergenia, Heuchera, Astilbe</em>).</p>'
             '<h3>Îngrijirea și fertilizarea florilor perene</h3>'
-            '<p>La înființarea straturilor perene, îmbogățirea solului local cu <strong>Nutrisol Pământ pentru Plante de Grădină și Straturi Înălțate</strong> sau <strong>Florasol / Humiflor Universal</strong> asigură o înrădăcinare profundă și un drenaj optim. Din aprilie până în august, administrarea regulată a soluțiilor nutritive pentru grădină susține formarea bobocilor și rezistența la secetă.</p>'
+            '<p>La înființarea straturilor perene, îmbogățirea solului local cu <a href="/produs/19" class="text-botanic-700 hover:underline font-semibold">Nutrisol Pământ pentru Plante de Grădină și Straturi Înălțate</a> sau <a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a> / <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor Universal</a> asigură o înrădăcinare profundă și un drenaj optim. Din aprilie până în august, administrarea regulată a <a href="/produs/10" class="text-botanic-700 hover:underline font-semibold">Humiflor Soluție Nutritivă pentru Plante de Grădină</a> sau <a href="/produs/14" class="text-botanic-700 hover:underline font-semibold">Nutrisol Plante de Grădină</a> susține formarea bobocilor și rezistența la secetă.</p>'
         )
     },
     {
         'slug': 'arbusti',
         'name': 'Arbusti',
+        'display_name': 'Arbuști',
         'title': 'Arbuști Ornamentali pentru Grădină și Gard Viu',
         'short_desc': 'Arbuști decorativi cu flori parfumate sau frunziș persistent și căzător, ideali pentru garduri vii, grupuri peisagistice și exemplare solitare.',
         'long_desc_html': (
             '<p><strong>Arbuștii ornamentali</strong> oferă volum, structură arhitecturală și culoare grădinii din primăvară până toamna târziu. Această categorie include atât arbuști cu înflorire spectaculoasă (<em>Hortensia, Hibiscus syriacus, Forsythia, Liliac, Magnolie arbustivă, Iasomie de grădină, Spiraea, Weigela, Rododendron, Trandafiri</em>), cât și specii pentru garduri vii și borduri verzi (<em>Buxus, Ligustrum, Berberis, Euonymus, Cotoneaster</em>).</p>'
             '<h3>Plantarea și nutriția arbuștilor decorativi</h3>'
-            '<p>La plantarea arbuștilor în grădină, groapa de plantare se completează în proporție de 30–50% cu substrat nutritiv pe bază de turbă (<strong>Florasol, Humiflor sau Plantasol Universal</strong>), iar pentru speciile acidofile (hortensii, azalee, rododendroni) se utilizează îngrășăminte cu reacție acidă, precum <strong>Vitaflora Soluție Nutritivă pentru Conifere și Rododendroni</strong>.</p>'
+            '<p>La plantarea arbuștilor în grădină, groapa de plantare se completează în proporție de 30–50% cu substrat nutritiv pe bază de turbă (<a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a>, <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> sau <a href="/produs/20" class="text-botanic-700 hover:underline font-semibold">Plantasol Universal</a>), iar pentru speciile acidofile (hortensii, azalee, rododendroni) se utilizează îngrășăminte cu reacție acidă, precum <a href="/produs/26" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Conifere și Rododendroni</a>.</p>'
         )
     },
     {
         'slug': 'conifere',
         'name': 'Conifere',
+        'display_name': 'Conifere',
         'title': 'Conifere și Rășinoase Ornamentale',
         'short_desc': 'Arbori și arbuști rășinoși veșnic verzi (Tuia, Ienupăr, Molid, Pin, Tisă, Chiparos) pentru decor permanent în toate cele 4 anotimpuri.',
         'long_desc_html': (
             '<p><strong>Coniferele ornamentale</strong> asigură culoare și intimitate în grădină pe tot parcursul anului, inclusiv în timpul iernii. De la garduri vii compacte din <em>Thuja occidentalis Smaragd</em> sau <em>Brabant</em>, până la forme târâtoare și columnare de <em>Juniperus (Ienupăr), Picea (Molid argintiu și conic), Pinus mugo (Jneapăn), Taxus (Tisă)</em> și <em>Chamaecyparis</em>, rășinoasele sunt esențiale în amenajările peisagistice moderne.</p>'
             '<h3>Prevenirea brunificării acelor la conifere</h3>'
-            '<p>Coniferele preferă solurile ușor acide, bine drenate, și au o nevoie ridicată de magneziu și microelemente. Pentru prevenirea și oprirea îngălbenirii sau brunificării acelor, se recomandă fertilizarea din aprilie până în august cu <strong>Vitaflora Soluție Nutritivă pentru Conifere și Rododendroni</strong>, bogată în magneziu și cu reacție ușor acidă.</p>'
+            '<p>Coniferele preferă solurile ușor acide, bine drenate, și au o nevoie ridicată de magneziu și microelemente. Pentru prevenirea și oprirea îngălbenirii sau brunificării acelor, se recomandă fertilizarea din aprilie până în august cu <a href="/produs/26" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Conifere și Rododendroni</a>, bogată în magneziu și cu reacție ușor acidă.</p>'
         )
     },
     {
         'slug': 'arbori',
         'name': 'Arbori',
+        'display_name': 'Arbori',
         'title': 'Arbori Ornamentali și de Aliniament',
         'short_desc': 'Arbori foioși decorativi prin port, coroană, flori de primăvară sau coloritul spectaculos al frunzișului de toamnă.',
         'long_desc_html': (
             '<p><strong>Arborii ornamentali</strong> creează umbră, microclimat plăcut și puncte focale verticale în grădinile medii și mari. În catalogul A–Z regăsiți specii apreciate precum <em>Arțarul japonez (Acer palmatum), Magnolia, Catalpa, Paulownia, Albizia (Arborele de mătase), Mesteacănul, Salcia plângătoare și Prunus-ul ornamental</em>.</p>'
             '<h3>Sfaturi pentru plantarea și înrădăcinarea arborilor</h3>'
-            '<p>În primii 2–3 ani de la plantare, dezvoltarea viguroasă a sistemului radicular este decisivă. Amestecarea pământului din groapa de plantare cu substrat organic <strong>Florasol, Humiflor sau Plantasol</strong> și udarea regulată asigură prinderea sigură a arborilor tineri.</p>'
+            '<p>În primii 2–3 ani de la plantare, dezvoltarea viguroasă a sistemului radicular este decisivă. Amestecarea pământului din groapa de plantare cu substrat organic <a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a>, <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> sau <a href="/produs/20" class="text-botanic-700 hover:underline font-semibold">Plantasol Universal</a> și fertilizarea cu <a href="/produs/14" class="text-botanic-700 hover:underline font-semibold">Nutrisol Soluție Nutritivă pentru Plante de Grădină</a> asigură prinderea sigură a arborilor tineri.</p>'
         )
     },
     {
         'slug': 'plante-de-balcon-si-terase',
         'name': 'Plante de balcon si terase',
+        'display_name': 'Plante de balcon și terase',
         'title': 'Plante de Balcon, Terase și Jardiniere',
         'short_desc': 'Flori curgătoare și de ghiveci cu înflorire abundentă (Mușcate, Petunii, Surfinii) pentru decorarea balcoanelor și teraselor însorite.',
         'long_desc_html': (
             '<p><strong>Plantele de balcon și terasă</strong> transformă pervazurile și balustradele în adevărate cascade de flori din luna mai până la primele brume de toamnă. Speciile vedetă — <em>Mușcatele zonale și curgătoare (Pelargonium), Petuniile, Surfiniile, Fucsiile, Verbenele și Begoniile</em> — au o creștere rapidă și un consum ridicat de apă și minerale.</p>'
             '<h3>Substratul și fertilizarea pentru o înflorire continuă pe balcon</h3>'
-            '<p>Pentru plantarea în jardiniere se recomandă <strong>Nutrisol Pământ de flori pentru Mușcate și Plante de Balcon</strong>, iar pentru susținerea valurilor continue de flori, administrarea săptămânală de <strong>Florasol, Nutrisol, Humiflor sau Vitaflora Soluție Nutritivă pentru Mușcate și Plante Curgătoare</strong> (îmbogățită cu fier contra clorozei).</p>'
+            '<p>Pentru plantarea în jardiniere se recomandă <a href="/produs/12" class="text-botanic-700 hover:underline font-semibold">Nutrisol Pământ de flori pentru Mușcate și Plante de Balcon</a>, iar pentru susținerea valurilor continue de flori, administrarea săptămânală de <a href="/produs/5" class="text-botanic-700 hover:underline font-semibold">Florasol</a>, <a href="/produs/15" class="text-botanic-700 hover:underline font-semibold">Nutrisol</a>, <a href="/produs/8" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> sau <a href="/produs/28" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Mușcate și Plante de Balcon</a> ori <a href="/produs/22" class="text-botanic-700 hover:underline font-semibold">Vitaflora pentru Plante Curgătoare</a> (îmbogățită cu fier contra clorozei).</p>'
         )
     },
     {
         'slug': 'anuale',
         'name': 'Anuale',
+        'display_name': 'Anuale',
         'title': 'Plante Floricole Anuale și Bienale',
         'short_desc': 'Flori de grădină și răsaduri cu înflorire neîntreruptă pe durata unui sezon, ideale pentru ronduri, borduri și ghivece.',
         'long_desc_html': (
             '<p><strong>Plantele anuale</strong> își parcurg întregul ciclu vegetativ într-un singur sezon, răsplătind grădinarii cu o explozie de culoare din primăvară până toamna târziu. Sunt ideale pentru umplerea spațiilor dintre arbuști și perene, pentru borduri florale și ghivece decorative.</p>'
             '<h3>Îngrijire și stimulare a înfloririi</h3>'
-            '<p>Plantate într-un substrat afânat (<strong>Florasol sau Plantasol Universal</strong>) și hrănite săptămânal cu <strong>Vitaflora Soluție Nutritivă pentru Plante cu Flori</strong> sau <strong>Stimularea Înfloririi</strong>, florile anuale își mențin aspectul compact și formează neîncetat boboci noi.</p>'
+            '<p>Plantate într-un substrat afânat (<a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a> sau <a href="/produs/20" class="text-botanic-700 hover:underline font-semibold">Plantasol Universal</a>) și hrănite săptămânal cu <a href="/produs/30" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Plante cu Flori</a> sau <a href="/produs/32" class="text-botanic-700 hover:underline font-semibold">Vitaflora pentru Stimularea Înfloririi</a>, florile anuale își mențin aspectul compact și formează neîncetat boboci noi.</p>'
+        )
+    },
+    {
+        'slug': 'cactusi-si-plante-suculente',
+        'name': 'Cactusi si plante suculente',
+        'display_name': 'Cactuși și plante suculente',
+        'title': 'Cactuși și Plante Suculente de Interior',
+        'short_desc': 'Cactuși globulari, columnari și plante suculente rezistente la secetă (Aloe, Agave, Crassula, Echeveria, Haworthia, Lithops, Opuntia, Sansevieria, Schlumbergera).',
+        'long_desc_html': (
+            '<p>Categoria <strong>Cactuși și plante suculente</strong> reunește specii fascinante, adaptate la medii aride și semiaride, care stochează apa în tulpini sau frunze cărnoase (<em>Echinocactus, Opuntia, Mammillaria, Gymnocalycium, Aloe vera, Agave, Crassula ovata, Echeveria, Haworthia, Lithops, Sansevieria, Schlumbergera, Rhipsalis, Aeonium, Ceropegia, Curio rowleyanus, Euphorbia trigona și milii</em>).</p>'
+            '<h3>Lumină, substrat permeabil și fertilizare specifică pentru cactuși și suculente</h3>'
+            '<p>Majoritatea cactușilor și suculentelor iubesc lumina naturală abundentă și udările cumpătate, permițând uscarea completă a substratului între udări. Pentru plantare se folosește un substrat mineral foarte aerat (amestec pe bază de turbă <a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a> / <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> / <a href="/produs/18" class="text-botanic-700 hover:underline font-semibold">Nutrisol</a> îmbogățit cu nisip grosier sau perlit pentru drenaj rapid), iar din primăvară până la sfârșitul verii se recomandă fertilizarea lunară cu <a href="/produs/24" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Cactuși și Suculente</a> (formulă echilibrată cu azot redus și potasiu ridicat).</p>'
+        )
+    },
+    {
+        'slug': 'legume-si-plante-aromatice',
+        'name': 'Legume si plante aromatice',
+        'display_name': 'Legume și plante aromatice',
+        'title': 'Legume de Grădină, Fructe de Pădure și Plante Aromatice',
+        'short_desc': 'Ghid complet pentru cultivarea legumelor în grădină și straturi înălțate (roșii, ardei, castraveți, căpșuni) și a plantelor aromatice la ghiveci (busuioc, rozmarin, mentă, cimbru, pătrunjel).',
+        'long_desc_html': (
+            '<p>Categoria <strong>Legume și plante aromatice</strong> reunește 35 dintre cele mai apreciate legume de grădină, bace și ierburi culinare (<em>Roșii, Ardei, Castraveți, Dovlecei, Căpșuni, Morcovi, Salată verde, Ceapă, Usturoi, Fasole, Mazăre, Busuioc, Mentă, Rozmarin, Cimbru, Pătrunjel, Mărar, Leuștean, Salvie, Lavandă</em>), adaptate atât pentru straturi înălțate și grădini familiale, cât și pentru balcoane și terase însorite.</p>'
+            '<h3>Substratul și nutriția pentru recolte sănătoase și aromate</h3>'
+            '<p>Pentru răsaduri viguroase, legume în straturi înălțate și căpșuni la ghiveci se recomandă <a href="/produs/19" class="text-botanic-700 hover:underline font-semibold">Nutrisol Pământ pentru Plante de Grădină și Straturi Înălțate</a> sau <a href="/produs/4" class="text-botanic-700 hover:underline font-semibold">Florasol</a> / <a href="/produs/7" class="text-botanic-700 hover:underline font-semibold">Humiflor</a> / <a href="/produs/20" class="text-botanic-700 hover:underline font-semibold">Plantasol Amestec turbă Universal</a>. În perioada de creștere și fructificare, fertilizarea regulată cu <a href="/produs/25" class="text-botanic-700 hover:underline font-semibold">Vitaflora Soluție Nutritivă pentru Căpșuni și Legume</a> și <a href="/produs/14" class="text-botanic-700 hover:underline font-semibold">Nutrisol</a> / <a href="/produs/10" class="text-botanic-700 hover:underline font-semibold">Humiflor Plante de Grădină</a> susține gustul autentic și rezistența naturală a culturilor.</p>'
         )
     }
 ]
@@ -846,17 +997,17 @@ def inject_globals():
     if not showcase_items:
         showcase_items = [
             {
-                'image_url': 'https://images.unsplash.com/photo-1585320806297-9794b3e4eeae?auto=format&fit=crop&w=600&q=80',
+                'image_url': '/static/images/external/fallback-garden-600.webp',
                 'title': 'Nutriție Avansată Vitaflora',
                 'desc': 'Eficiență dovedită pentru plante decorative și citrice viguroase.'
             },
             {
-                'image_url': 'https://images.unsplash.com/photo-1592417817098-8f3d6910985c?auto=format&fit=crop&w=600&q=80',
+                'image_url': '/static/images/external/fallback-garden-600.webp',
                 'title': 'Substraturi Profesionale Florimo',
                 'desc': 'Amestec de turbă cu pH controlat și calitate superioară certificată.'
             },
             {
-                'image_url': 'https://images.unsplash.com/photo-1416879595882-3373a0480b5b?auto=format&fit=crop&w=600&q=80',
+                'image_url': '/static/images/external/fallback-botanic-3.webp',
                 'title': 'Protecție Fitocontrol Planto',
                 'desc': 'Combaterea ecologică și eficientă a insectelor și paraziților.'
             }
@@ -923,23 +1074,29 @@ def inject_globals():
         'about_meta': about,
         'social_media': social,
         'total_catalog_plants': total_catalog_plants,
-        'plants_count_badge': plants_count_badge
+        'plants_count_badge': plants_count_badge,
+        'site_base_url': SITE_BASE_URL,
+        'canonical_page_url': f"{SITE_BASE_URL}{request.path or '/'}"
     }
 
 
 def enrich_product_card(p):
-    """Enrich a product dict with short_summary and packaging_badges for compact cards."""
+    """Enrich a product dict with descriere_scurta, short_summary and packaging_badges."""
     p_copy = dict(p)
     raw_pkg = (p.get('packaging') or '').strip()
     p_copy['packaging_badges'] = [x.strip() for x in re.split(r'[,;]', raw_pkg) if x.strip()]
-    desc = (p.get('description') or '').strip()
-    first_para = desc.split('\n')[0].strip() if desc else ''
-    # Extract first sentence or clean 120-char summary
-    sent_match = re.split(r'(?<=[.!?])\s+', first_para)
-    first_sent = sent_match[0].strip() if sent_match and sent_match[0] else first_para
-    if len(first_sent) > 135:
-        first_sent = first_sent[:132].rsplit(' ', 1)[0] + '...'
-    p_copy['short_summary'] = first_sent or 'Substrat și fertilizant profesional pentru îngrijirea plantelor.'
+    descriere_scurta = (p.get('descriere_scurta') or '').strip()
+    if descriere_scurta:
+        p_copy['descriere_scurta'] = descriere_scurta
+        p_copy['short_summary'] = descriere_scurta
+    else:
+        desc = (p.get('description') or '').strip()
+        first_para = desc.split('\n')[0].strip() if desc else ''
+        sent_match = re.split(r'(?<=[.!?])\s+', first_para)
+        first_sent = sent_match[0].strip() if sent_match and sent_match[0] else first_para
+        fallback = first_sent or 'Substrat și fertilizant profesional pentru îngrijirea plantelor.'
+        p_copy['descriere_scurta'] = fallback
+        p_copy['short_summary'] = fallback
     return p_copy
 
 
@@ -1057,8 +1214,8 @@ def articles_list():
         if len(search_query) >= 2:
             record_search(search_query, target='articole', results_count=len(filtered))
 
-    # Pagination
-    page = request.args.get('pagina', default=1, type=int)
+    # Pagination (support both ?pagina= and ?page=)
+    page = request.args.get('pagina', default=None, type=int) or request.args.get('page', default=1, type=int)
     per_page = 12
     total_articles = len(filtered)
     total_pages = (total_articles + per_page - 1) // per_page
@@ -1179,8 +1336,8 @@ def plants_az(letter=None, cat_slug=None):
         selected_letter = 'A'
         filtered = [p for p in filtered if p.get('letter', '').upper() == 'A']
 
-    # Pagination
-    page = request.args.get('pagina', default=1, type=int)
+    # Pagination (support both ?pagina= and ?page=)
+    page = request.args.get('pagina', default=None, type=int) or request.args.get('page', default=1, type=int)
     per_page = 24
     total_plants = len(filtered)
     total_pages = max(1, (total_plants + per_page - 1) // per_page)
@@ -1283,10 +1440,20 @@ def plant_detail(plant_id):
     # Resolve plant category meta for breadcrumb link
     plant_cat_meta = next((c for c in PLANT_CATEGORIES_META if c['name'].lower() == (plant.get('category') or '').lower()), None)
 
+    # Resolve photo attribution credit for primary image (CC BY / CC BY-SA / GFDL compliance)
+    all_credits = load_json('image_credits.json') or {}
+    primary_img = (plant.get('images') or [None])[0]
+    primary_photo_credit = all_credits.get(primary_img) if primary_img else None
+    if primary_photo_credit:
+        lic_low = (primary_photo_credit.get('license') or '').lower()
+        if 'cc0' in lic_low or 'public domain' in lic_low or lic_low == 'pd':
+            primary_photo_credit = None
+
     return render_template(
         'plant_detail.html',
         plant=plant,
         plant_cat_meta=plant_cat_meta,
+        primary_photo_credit=primary_photo_credit,
         primary_substrate=primary_substrate,
         primary_fertilizer=primary_fertilizer,
         alternatives=alternatives,
@@ -1295,13 +1462,123 @@ def plant_detail(plant_id):
         similar_plants=similar
     )
 
+# Contextual species patterns (regex -> search key in plants.json) for Calendarul Grădinarului
+CALENDAR_SPECIES_PATTERNS = [
+    (r'\b(trandafir(?:i|ii|ilor|ul)?)\b', 'rosa'),
+    (r'\b(hortensi(?:e|a|i|ile|ilor)?)\b', 'hydrangea'),
+    (r'\b(leandr(?:u|ul|i|ii|ilor)?)\b', 'nerium oleander'),
+    (r'\b(l[ăa]m[âa]i(?:ul|i|ilor)?)\b', 'citrus'),
+    (r'\b(mu[șs]cat(?:[ăa]|e|ele|elor)?)\b', 'pelargonium'),
+    (r'\b(m[ăa]slin(?:ul|i|ii|ilor)?)\b', 'olea europaea'),
+    (r'\b(cr[ăa]ciuni[țt](?:[ăa]|a|e|ele)?|schlumbergera)\b', 'schlumbergera'),
+    (r'\b(poinsetti(?:a|e)|steaua cr[ăa]ciunului)\b', 'euphorbia pulcherrima'),
+    (r'\b(orhide(?:e|ea|i|ile|ilor)?|phalaenopsis)\b', 'phalaenopsis'),
+    (r'\b(lavand(?:[ăa]|a|ei)|lev[ăa]n[țt]ic[ăa])\b', 'lavandula'),
+    (r'\b(bujor(?:i|ii|ul|ilor)?)\b', 'paeonia'),
+    (r'\b(azale(?:e|ea|i|ile)?)\b', 'rhododendron'),
+    (r'\b(cameli(?:e|a|i|ile)?)\b', 'camellia'),
+    (r'\b(ficus(?:ul|i|ii)?)\b', 'ficus benjamina'),
+    (r'\b(ciclamen(?:ul|i|ii)?)\b', 'cyclamen'),
+    (r'\b(begoni(?:e|a|i|ile)?)\b', 'begonia'),
+    (r'\b(petuni(?:e|a|i|ile)?)\b', 'petunia'),
+    (r'\b(ro[șs]i(?:e|i|ile)|tomat(?:e|ele))\b', 'solanum lycopersicum'),
+    (r'\b(ardei(?:ul|i)?)\b', 'capsicum annuum'),
+    (r'\b(c[ăa]p[șs]un(?:i|ii|ul)?)\b', 'fragaria'),
+    (r'\b(busuioc(?:ul)?)\b', 'ocimum basilicum'),
+    (r'\b(rozmarin(?:ul)?)\b', 'salvia rosmarinus'),
+    (r'\b(salvi(?:e|a))\b', 'salvia officinalis'),
+    (r'\b(cimbr(?:u|ul|i[șs]or))\b', 'thymus vulgaris'),
+    (r'\b(lale(?:a|le|lele|lelor))\b', 'tulipa'),
+    (r'\b(magnoli(?:e|a|i|ile)?)\b', 'magnolia'),
+    (r'\b(clemati(?:s|te|ta))\b', 'clematis'),
+    (r'\b(ieder(?:[ăa]|a))\b', 'hedera'),
+    (r'\b(glicin(?:[ăa]|a|e))\b', 'wisteria'),
+    (r'\b(rododendron(?:i|ii|ul)?)\b', 'rhododendron'),
+    (r'\b(hibiscus(?:ul)?)\b', 'hibiscus'),
+    (r'\b(amaryllis|hippeastrum)\b', 'hippeastrum'),
+    (r'\b(clivi(?:a|e))\b', 'clivia'),
+    (r'\b(gardeni(?:a|e|i))\b', 'gardenia'),
+    (r'\b(yucca)\b', 'yucca'),
+    (r'\b(dracaen(?:a|e)|dracen(?:a|e))\b', 'dracaena'),
+    (r'\b(monster(?:a|e))\b', 'monstera'),
+    (r'\b(spatifilum|spathiphyllum)\b', 'spathiphyllum'),
+    (r'\b(cactu[șs](?:i|ii|ul)?)\b', 'echinocactus'),
+    (r'\b(tuia|thuja)\b', 'thuja'),
+    (r'\b(ienup[ăa]r(?:ul|i)?)\b', 'juniperus'),
+    (r'\b(castrave(?:te|ți|ții))\b', 'cucumis sativus'),
+    (r'\b(dovlece(?:l|i|ii))\b', 'cucurbita pepo'),
+    (r'\b(morcov(?:i|ii|ul)?)\b', 'daucus carota'),
+    (r'\b(salat[ăa] verde)\b', 'lactuca sativa'),
+    (r'\b(maz[ăa]re)\b', 'pisum sativum'),
+    (r'\b(fasole)\b', 'phaseolus vulgaris'),
+    (r'\b(ment[ăa])\b', 'mentha'),
+    (r'\b(p[ăa]trunjel)\b', 'petroselinum'),
+    (r'\b(m[ăa]rar)\b', 'anethum graveolens'),
+]
+
+def _norm_ro_text(s):
+    s = (s or '').lower()
+    for a, b in [('ă','a'),('â','a'),('î','i'),('ș','s'),('ț','t'),('ş','s'),('ţ','t')]:
+        s = s.replace(a, b)
+    return s
+
+def link_species_in_calendar_html(html_str, plants):
+    """Contextually link first mention of recognized species in calendar HTML to /planta/<id>."""
+    if not html_str:
+        return ''
+    # Build lookup from search key -> plant dict
+    key_to_plant = {}
+    for _, key in CALENDAR_SPECIES_PATTERNS:
+        if key in key_to_plant:
+            continue
+        for p in plants:
+            hay = _norm_ro_text((p.get('latin_name') or '') + ' ' + (p.get('name') or ''))
+            if key in hay:
+                key_to_plant[key] = p
+                break
+
+    linked_pids = set()
+    # Split HTML into tags and text segments so we never alter inside tags or existing <a> elements
+    tokens = re.split(r'(<[^>]+>)', html_str)
+    for pat_str, key in CALENDAR_SPECIES_PATTERNS:
+        plant = key_to_plant.get(key)
+        if not plant or plant['id'] in linked_pids:
+            continue
+        pat = re.compile(pat_str, re.IGNORECASE)
+        p_url = url_for('plant_detail', plant_id=plant['id'])
+        p_title = escape(plant.get('name', ''))
+        in_anchor = False
+        replaced_this = False
+        for i, tok in enumerate(tokens):
+            if tok.startswith('<'):
+                tl = tok.lower()
+                if tl.startswith('<a ') or tl == '<a>':
+                    in_anchor = True
+                elif tl.startswith('</a'):
+                    in_anchor = False
+                continue
+            if in_anchor or replaced_this:
+                continue
+            if pat.search(tok):
+                tokens[i] = pat.sub(
+                    lambda m: f'<a href="{p_url}" title="Vezi fișa plantei: {p_title}" class="text-botanic-700 font-semibold underline decoration-botanic-300 hover:text-botanic-900 transition-colors">{m.group(0)}</a>',
+                    tok,
+                    count=1
+                )
+                linked_pids.add(plant['id'])
+                replaced_this = True
+                break
+    return ''.join(tokens)
+
 @app.route('/calendar')
-def calendar_view():
+@app.route('/calendar/luna/<int:luna>')
+def calendar_view(luna=None):
     calendar = load_json('calendar.json')
     articles = load_json('articles.json')
+    plants = load_json('plants.json')
     
     now = datetime.datetime.now()
-    selected_month = request.args.get('luna', default=now.month, type=int)
+    selected_month = luna if luna is not None else request.args.get('luna', default=now.month, type=int)
     if selected_month < 1 or selected_month > 12:
         selected_month = now.month
 
@@ -1311,12 +1588,160 @@ def calendar_view():
     art_id = selected_info.get('article_id', 184)
     cal_article = next((a for a in articles if a['id'] == art_id), None)
 
+    # 1. Contextually link species mentioned inside "Ghidul Complet al Lunii ..."
+    raw_full_html = format_article_filter(selected_info.get('full_content', ''))
+    calendar_full_html = link_species_in_calendar_html(raw_full_html, plants)
+
+    # 2. Match relevant articles for this month (6 cards)
+    month_text_norm = _norm_ro_text(
+        ' '.join([
+            selected_info.get('month_name', ''),
+            selected_info.get('season', ''),
+            selected_info.get('title', ''),
+            selected_info.get('subtitle', ''),
+            ' '.join(selected_info.get('exterior_advice', []) or []),
+            ' '.join(selected_info.get('interior_advice', []) or []),
+            (selected_info.get('full_content') or '')[:1200]
+        ])
+    )
+    season_kw_map = {
+        1: ['iarna', 'ger', 'repaus', 'interior', 'apartament', 'orhidee', 'cactus', 'udare'],
+        2: ['iarna', 'rasad', 'seminte', 'taieri', 'pomi', 'interior', 'fertiliz', 'primavara'],
+        3: ['primavara', 'semanat', 'plantare', 'taieri', 'gazon', 'trandafir', 'legume', 'fertiliz'],
+        4: ['primavara', 'plantare', 'gazon', 'trandafir', 'muscat', 'balcon', 'substrat', 'fertiliz'],
+        5: ['primavara', 'balcon', 'muscat', 'petuni', 'legume', 'rosii', 'capsun', 'udare', 'ingrasamant'],
+        6: ['vara', 'udare', 'fertiliz', 'inflorire', 'balcon', 'daunatori', 'boli', 'trandafir'],
+        7: ['vara', 'canicula', 'udare', 'tundere', 'daunatori', 'gazon', 'legume', 'balcon'],
+        8: ['vara', 'toamna', 'butas', 'bulbi', 'capsun', 'udare', 'fertiliz', 'gazon'],
+        9: ['toamna', 'bulbi', 'plantare', 'gazon', 'iernat', 'apartament', 'arbusti'],
+        10: ['toamna', 'plantare', 'bulbi', 'inghet', 'protejare', 'iernat', 'trandafir', 'conifere'],
+        11: ['toamna', 'iarna', 'inghet', 'mulcire', 'protejare', 'interior', 'apartament', 'repaus'],
+        12: ['iarna', 'craciun', 'poinsettia', 'schlumbergera', 'orhidee', 'interior', 'apartament', 'umiditate'],
+    }
+    m_kws = season_kw_map.get(selected_month, ['gradina', 'plante', 'ingrijire'])
+    scored_articles = []
+    for a in articles:
+        if a.get('id') == art_id:
+            continue
+        a_title_n = _norm_ro_text(a.get('title', ''))
+        a_cat_n = _norm_ro_text(a.get('category', ''))
+        a_body_n = _norm_ro_text((a.get('content') or '')[:600])
+        score = 0
+        m_name_n = _norm_ro_text(selected_info.get('month_name', ''))
+        if m_name_n and m_name_n in a_title_n:
+            score += 8
+        for kw in m_kws:
+            if kw in a_title_n:
+                score += 4
+            elif kw in a_cat_n:
+                score += 2
+            elif kw in a_body_n:
+                score += 1
+        if score > 0:
+            scored_articles.append((score, a))
+    scored_articles.sort(key=lambda x: (-x[0], x[1].get('id', 0)))
+    recommended_calendar_articles = [a for _, a in scored_articles[:6]]
+
+    # 3. Group all 9 official categories into Interior & Balcon vs Exterior & Grădină + pick relevant species
+    plant_cat_counts = {}
+    for p in plants:
+        c = (p.get('category') or '').strip()
+        plant_cat_counts[c] = plant_cat_counts.get(c, 0) + 1
+
+    interior_slugs = {'plante-de-apartament', 'cactusi-si-plante-suculente', 'plante-de-balcon-si-terase'}
+    interior_categories = []
+    exterior_categories = []
+    for pc in PLANT_CATEGORIES_META:
+        item = dict(pc)
+        item['count'] = plant_cat_counts.get(pc['name'], 0)
+        if pc['slug'] in interior_slugs:
+            interior_categories.append(item)
+        else:
+            exterior_categories.append(item)
+
+    interior_cat_names = {c['name'] for c in interior_categories}
+    int_plants_scored = []
+    ext_plants_scored = []
+    for p in plants:
+        p_norm = _norm_ro_text((p.get('name') or '') + ' ' + (p.get('latin_name') or ''))
+        p_desc_n = _norm_ro_text((p.get('description') or '') + ' ' + (p.get('requirements') or ''))
+        score = 0
+        # Check if plant name token appears directly in this month's text
+        first_word = p_norm.split()[0] if p_norm.split() else ''
+        if len(first_word) >= 5 and first_word in month_text_norm:
+            score += 6
+        for kw in m_kws:
+            if kw in p_norm:
+                score += 4
+            elif kw in p_desc_n:
+                score += 1
+        # Deterministic month-based rotation tie-breaker so each month highlights fresh species
+        tie = (p.get('id', 0) * 31 + selected_month * 17) % 97
+        if p.get('category') in interior_cat_names:
+            int_plants_scored.append((score, tie, p))
+        else:
+            ext_plants_scored.append((score, tie, p))
+
+    int_plants_scored.sort(key=lambda x: (-x[0], x[1]))
+    ext_plants_scored.sort(key=lambda x: (-x[0], x[1]))
+
+    def _get_genus(plant_dict):
+        raw = (plant_dict.get('latin_name') or plant_dict.get('name') or '').strip()
+        raw = re.sub(r'^[×x]\s+', '', raw, flags=re.IGNORECASE)
+        m = re.match(r'([A-Za-z]+)', raw)
+        return m.group(1).lower() if m else f"id_{plant_dict.get('id')}"
+
+    def _select_diverse_plants(scored_list, cat_order, limit=8, global_used_ids=None):
+        if global_used_ids is None:
+            global_used_ids = set()
+        selected = []
+        used_genera = set()
+        # Round-robin across categories first so every category in the group is represented
+        by_cat = {c: [] for c in cat_order}
+        for _, _, pl in scored_list:
+            c = pl.get('category', '')
+            if c in by_cat:
+                by_cat[c].append(pl)
+
+        # Rotate starting category per month for seasonal variety
+        rot = selected_month % max(1, len(cat_order))
+        ordered_cats = cat_order[rot:] + cat_order[:rot]
+
+        made_progress = True
+        while len(selected) < limit and made_progress:
+            made_progress = False
+            for c in ordered_cats:
+                if len(selected) >= limit:
+                    break
+                for pl in by_cat[c]:
+                    pid = pl.get('id')
+                    g = _get_genus(pl)
+                    if pid not in global_used_ids and g not in used_genera:
+                        selected.append(pl)
+                        global_used_ids.add(pid)
+                        used_genera.add(g)
+                        made_progress = True
+                        break
+        return selected
+
+    global_used_plant_ids = set()
+    ext_cat_order = [c['name'] for c in exterior_categories]
+    int_cat_order = [c['name'] for c in interior_categories]
+    calendar_exterior_plants = _select_diverse_plants(ext_plants_scored, ext_cat_order, limit=8, global_used_ids=global_used_plant_ids)
+    calendar_interior_plants = _select_diverse_plants(int_plants_scored, int_cat_order, limit=8, global_used_ids=global_used_plant_ids)
+
     return render_template(
         'calendar.html',
         calendar=calendar,
         selected_month=selected_month,
         current_info=selected_info,
-        article=cal_article
+        article=cal_article,
+        calendar_full_html=calendar_full_html,
+        recommended_calendar_articles=recommended_calendar_articles,
+        interior_categories=interior_categories,
+        exterior_categories=exterior_categories,
+        calendar_interior_plants=calendar_interior_plants,
+        calendar_exterior_plants=calendar_exterior_plants,
     )
 
 @app.route('/produse')
@@ -1379,94 +1804,94 @@ def products_view(cat_slug=None):
 PRODUCT_SHOWCASE_CURATED_MAP = {
     # Humiflor Amestec turbă / Pământ de flori Universal (3 distinct 1000x730 landscape scenes)
     7: [
-        'Gemini_Generated_Image_2k17442k17442k17.png',
-        'Gemini_Generated_Image_behcs5behcs5behc.png',
-        'Gemini_Generated_Image_odmek0odmek0odme.png',
+        'Gemini_Generated_Image_2k17442k17442k17.webp',
+        'Gemini_Generated_Image_behcs5behcs5behc.webp',
+        'Gemini_Generated_Image_odmek0odmek0odme.webp',
     ],
     # Humiflor Substrat pentru Orhidee (3 distinct scenes)
     11: [
-        'Gemini_Generated_Image_1bq1ec1bq1ec1bq1.png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (5).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i.png',
+        'Gemini_Generated_Image_1bq1ec1bq1ec1bq1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-5.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i.webp',
     ],
     # Humiflor Soluție Nutritivă pentru Plante de Balcon (3 distinct portrait scenes)
     8: [
-        'Gemini_Generated_Image_4ljn1q4ljn1q4ljn.png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (11).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_p.png',
+        'Gemini_Generated_Image_4ljn1q4ljn1q4ljn.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-11.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_p.webp',
     ],
     # Humiflor Soluție Nutritivă pentru Plante de Cameră (3 distinct portrait scenes)
     9: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (13).png',
-        'Gemini_Generated_Image_m06t0lm06t0lm06t.png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (1).png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-13.webp',
+        'Gemini_Generated_Image_m06t0lm06t0lm06t.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-1.webp',
     ],
     # Humiflor Soluție Nutritivă pentru Plante de Grădină (3 distinct portrait scenes)
     10: [
-        'Gemini_Generated_Image_h21w1wh21w1wh21w.png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (12).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i.png',
+        'Gemini_Generated_Image_h21w1wh21w1wh21w.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-12.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i.webp',
     ],
     # Plantasol Amestec turbă / Pământ de flori Universal (1 portrait scene)
     20: [
-        'Gemini_Generated_Image_sfe8z7sfe8z7sfe8.png',
+        'Gemini_Generated_Image_sfe8z7sfe8z7sfe8.webp',
     ],
     # Florasol range (2 distinct full-bleed portrait scenes: upright on veranda vs flat in garden)
     4: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag (1).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag.png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag-1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag.webp',
     ],
     5: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag (1).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag.png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag-1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag.webp',
     ],
     6: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag (1).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag.png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag-1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag.webp',
     ],
     33: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag (1).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_creaza_o_imag.png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag-1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_creaza_o_imag.webp',
     ],
     # Nutrisol Pământ de flori pentru Mușcate și Plante de Balcon (3 distinct full-bleed portrait scenes)
     12: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_fa_o_imagine_ (5).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_fa_o_imagine_ (3).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_.png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_fa_o_imagine_-5.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_fa_o_imagine_-3.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine.webp',
     ],
     # Nutrisol Soluție Nutritivă pentru Mușcate și Plante de Balcon (2 distinct full-bleed portrait scenes)
     15: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_fa_o_imagine_ (5).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_fa_o_imagine_ (3).png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_fa_o_imagine_-5.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_fa_o_imagine_-3.webp',
     ],
     # Nutrisol Pământ de flori pentru Plante de Cameră & Soluție Nutritivă Plante de Cameră (3 distinct 730x1000 scenes)
     18: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (6).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (7).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (9).png',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-6.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-7.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-9.webp',
     ],
     13: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (6).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (7).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (9).png',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-6.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-7.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-9.webp',
     ],
     # Nutrisol Soluție de Îngrijire Ecologică a Plantelor (3 distinct full-bleed portrait scenes)
     16: [
-        'WhatsApp_Image_2026-10-20_at_11.16.49_1.jpeg',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (8).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Genereaza_o_imagine_ (4).png',
+        'WhatsApp_Image_2026-10-20_at_11.16.49_1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-8.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_genereaza_o_imagine_-4.webp',
     ],
     # Nutrisol Soluție de Îngrijire Organică a Plantelor (3 distinct full-bleed scenes)
     17: [
-        'WhatsApp_Image_2026-10-20_at_11.16.49_2.jpeg',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_fa_o_imagine_ (1).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (9).png',
+        'WhatsApp_Image_2026-10-20_at_11.16.49_2.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_fa_o_imagine_-1.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-9.webp',
     ],
     # Vitaflora Soluție Nutritivă pentru Orhidee (3 distinct 1000x1000 square scenes)
     29: [
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (5).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (2).png',
-        'gemini-2.5-flash-image-preview (nano-banana)_Te_rog_genereaza_o_i (6).png',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-5.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-2.webp',
+        'gemini-2-5-flash-image-preview-nano-banana-_te_rog_genereaza_o_i-6.webp',
     ],
 }
 
@@ -1490,8 +1915,7 @@ def product_detail(product_id):
     plants = load_json('plants.json')
     product = next((p for p in products if p['id'] == product_id), None)
     if not product:
-        flash('Produsul solicitat nu a fost găsită în catalog.', 'warning')
-        return redirect(url_for('products_view'))
+        abort(404)
 
     product_enriched = enrich_product_card(product)
     product_showcase_images = get_showcase_images_for_product(product)
@@ -1573,39 +1997,166 @@ def legal_privacy():
 def legal_cookies():
     return render_template('legal.html', page_type='cookies', page_title='Politica de Utilizare Cookie-uri')
 
+@app.route('/credite-foto')
+def photo_credits_view():
+    plants = load_json('plants.json') or []
+    all_credits = load_json('image_credits.json') or {}
+    credit_rows = []
+    for p in plants:
+        seen_for_plant = set()
+        for img in (p.get('images') or []):
+            c = all_credits.get(img)
+            if not c:
+                continue
+            key = (c.get('author', ''), c.get('license', ''), c.get('source_url', ''))
+            if key in seen_for_plant:
+                continue
+            seen_for_plant.add(key)
+            credit_rows.append({
+                'plant_id': p['id'],
+                'plant_name': p.get('name', ''),
+                'latin_name': p.get('latin_name', ''),
+                'author': c.get('author') or 'Wikimedia Commons Contributor',
+                'license': c.get('license') or 'CC BY-SA',
+                'license_url': c.get('license_url') or 'https://creativecommons.org/licenses/by-sa/4.0/',
+                'source': c.get('source') or 'Wikimedia Commons',
+                'source_url': c.get('source_url') or 'https://commons.wikimedia.org/',
+            })
+    return render_template(
+        'photo_credits.html',
+        credit_rows=credit_rows,
+        total_credited=len(credit_rows)
+    )
+
 # --- SEO & GEO ENDPOINTS (robots.txt, sitemap.xml, llms.txt) ---
 
 @app.route('/robots.txt')
 def robots_txt():
-    base_url = request.url_root.rstrip('/')
+    base_url = SITE_BASE_URL
     lines = [
-        "User-agent: *",
+        "# ============================================================================",
+        "# PlanteOnline.ro - robots.txt",
+        "# Keresőmotorok, AI Answer Engine-ek és AI Training Botok szabályozása",
+        "# ============================================================================",
+        "",
+        "# ----------------------------------------------------------------------------",
+        "# 1. Ismert keresőmotorok (Known Search Crawlers) - Teljes hozzáférés",
+        "# ----------------------------------------------------------------------------",
+        "User-agent: Googlebot",
         "Allow: /",
         "Disallow: /admin",
         "Disallow: /api/upload",
         "",
-        "User-agent: GPTBot",
+        "User-agent: Bingbot",
         "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
         "",
+        "User-agent: DuckDuckBot",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Applebot",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Yandex",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Baiduspider",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "# ----------------------------------------------------------------------------",
+        "# 2. AI Answer Engine-ek (Élő keresés, hivatkozás és válaszadás) - Engedélyezve",
+        "# ----------------------------------------------------------------------------",
         "User-agent: OAI-SearchBot",
         "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
         "",
-        "User-agent: Google-Extended",
+        "User-agent: ChatGPT-User",
         "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
         "",
         "User-agent: PerplexityBot",
         "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Perplexity-User",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Claude-SearchBot",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "User-agent: Claude-User",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "# ----------------------------------------------------------------------------",
+        "# 3. AI Learning / Training Engine-ek és tömeges adatgyűjtők - Blokkolva",
+        "# ----------------------------------------------------------------------------",
+        "User-agent: GPTBot",
+        "Disallow: /",
+        "",
+        "User-agent: Google-Extended",
+        "Disallow: /",
         "",
         "User-agent: ClaudeBot",
-        "Allow: /",
+        "Disallow: /",
         "",
+        "User-agent: anthropic-ai",
+        "Disallow: /",
+        "",
+        "User-agent: Applebot-Extended",
+        "Disallow: /",
+        "",
+        "User-agent: CCBot",
+        "Disallow: /",
+        "",
+        "User-agent: Bytespider",
+        "Disallow: /",
+        "",
+        "User-agent: Meta-ExternalAgent",
+        "Disallow: /",
+        "",
+        "User-agent: FacebookBot",
+        "Disallow: /",
+        "",
+        "User-agent: Amazonbot",
+        "Disallow: /",
+        "",
+        "# ----------------------------------------------------------------------------",
+        "# 4. Minden más (ismeretlen) bot lassítása (Throttling: 10 mp / kérés)",
+        "# ----------------------------------------------------------------------------",
+        "User-agent: *",
+        "Crawl-delay: 10",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /api/upload",
+        "",
+        "# ----------------------------------------------------------------------------",
+        "# 5. XML Sitemap",
+        "# ----------------------------------------------------------------------------",
         f"Sitemap: {base_url}/sitemap.xml",
     ]
-    return Response("\n".join(lines), mimetype="text/plain; charset=utf-8")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
 
 @app.route('/sitemap.xml')
 def sitemap_xml():
-    base_url = request.url_root.rstrip('/')
+    base_url = SITE_BASE_URL
     plants = load_json('plants.json')
     articles = load_json('articles.json')
     today = datetime.date.today().isoformat()
@@ -1620,6 +2171,7 @@ def sitemap_xml():
         (f"{base_url}/termeni-si-conditii", "yearly", "0.5"),
         (f"{base_url}/politica-de-confidentialitate", "yearly", "0.5"),
         (f"{base_url}/politica-cookies", "yearly", "0.5"),
+        (f"{base_url}/credite-foto", "monthly", "0.4"),
     ]
     for pc in PRODUCT_MENU_CATEGORIES:
         urls.append((f"{base_url}/produse/categorie/{pc['slug']}", "weekly", "0.9"))
@@ -1629,7 +2181,7 @@ def sitemap_xml():
     for l_char in letters_set:
         urls.append((f"{base_url}/plante-az/litera/{l_char}", "monthly", "0.75"))
     for m in range(1, 13):
-        urls.append((f"{base_url}/calendar?luna={m}", "monthly", "0.7"))
+        urls.append((f"{base_url}/calendar/luna/{m}", "monthly", "0.8"))
     for p in plants:
         pid = p.get('id')
         if pid is not None:
@@ -1659,72 +2211,189 @@ def sitemap_xml():
 
 @app.route('/llms.txt')
 def llms_txt():
-    base_url = request.url_root.rstrip('/')
+    base_url = SITE_BASE_URL
     plants = load_json('plants.json')
     articles = load_json('articles.json')
     products = load_json('products.json')
-    about = load_json('about.json')
+    calendar_data = load_json('calendar.json') or {}
+
+    cat_counts = {}
+    for pl in plants:
+        c_name = (pl.get('category') or '').strip()
+        if c_name:
+            cat_counts[c_name] = cat_counts.get(c_name, 0) + 1
 
     lines = [
         "# PlanteOnline.ro - Enciclopedie Botanică, Calendarul Grădinarului & Produse Horticultură",
         "",
-        "> Portal educațional și ghid botanic fondat în 2001 de Societatea Mont Rose S.R.L. (România).",
+        "> Portal educațional și ghid botanic fondat în 2001 de Societatea Mont Rose S.R.L. (Jud. Mureș, România).",
         "> Producător oficial al mărcii Florasol și distribuitor al mărcilor Humiflor, Nutrisol, Plantasol, Vitaflora și Florimo.",
+        f"> Documentație extinsă pentru motoare AI: [llms-full.txt]({base_url}/llms-full.txt) | [Sitemap XML]({base_url}/sitemap.xml)",
         "",
         "## Secțiuni Principale",
         f"- [Pagina Principală]({base_url}/): Indexul Plantelor A-Z, Calendarul Grădinarului, Articole Recomandate.",
         f"- [Enciclopedia Plantelor A-Z ({len(plants)} specii)]({base_url}/plante-az): Fișe botanice cu denumire științifică în latină, origine, lumină, temperatură, udare, substrat și fertilizare.",
-        f"- [Calendarul Grădinarului (12 luni)]({base_url}/calendar): Lucrări lunare în grădină, balcon și apartament.",
+        f"- [Calendarul Grădinarului (12 luni)]({base_url}/calendar): Lucrări lunare în grădină, balcon și apartament adaptate climei din România.",
         f"- [Articole & Ghiduri Horticultură ({len(articles)} articole)]({base_url}/articole): Sfaturi practice pentru plante de interior, exterior și protecția plantelor.",
         f"- [Produse Recomandate - Catalog Oficial ({len(products)} produse)]({base_url}/produse): Amestec turbă / Pământ de flori, Soluții Nutritive lichide, Soluții de îngrijire plante și Batoane fertilizante.",
-        f"- [Despre Societatea Mont Rose S.R.L.]({base_url}/despre-noi): Istoric, mărci și date de contact.",
+        f"- [Despre Societatea Mont Rose S.R.L.]({base_url}/despre-noi): Istoric din 2001, mărci proprii și distribuite, contact (Jud. Mureș, România, tel. 0265-306.141, office@planteonline.ro).",
         "",
-        f"## Gama de Produse Profesionale ({len(products)} produse - Substraturi, Pământ de Flori & Fertilizanți)",
+        "## Cele 9 Categorii Botanice Oficiale (Plante A-Z)",
     ]
+    for pc in PLANT_CATEGORIES_META:
+        c_disp = pc.get('display_name') or pc['name']
+        c_cnt = cat_counts.get(pc['name'], 0)
+        c_url = f"{base_url}/plante-az/categorie/{pc['slug']}"
+        lines.append(f"- [{c_disp} ({c_cnt} specii)]({c_url}): {pc['short_desc']}")
+
+    lines.append("")
+    lines.append("## Calendarul Grădinarului pe 12 Luni (România)")
+    month_ro = {
+        1: 'Ianuarie', 2: 'Februarie', 3: 'Martie', 4: 'Aprilie',
+        5: 'Mai', 6: 'Iunie', 7: 'Iulie', 8: 'August',
+        9: 'Septembrie', 10: 'Octombrie', 11: 'Noiembrie', 12: 'Decembrie'
+    }
+    for m_num in range(1, 13):
+        m_info = calendar_data.get(str(m_num), {})
+        m_name = m_info.get('month_name') or month_ro[m_num]
+        m_sub = m_info.get('subtitle') or m_info.get('title') or f"Lucrări horticole în luna {m_name}"
+        lines.append(f"- [Luna {m_num} — {m_name}]({base_url}/calendar/luna/{m_num}): {m_sub}")
+
+    lines.append("")
+    lines.append("## Categorii de Produse Horticole")
+    for pmc in PRODUCT_MENU_CATEGORIES:
+        lines.append(f"- [{pmc['name']}]({base_url}/produse/categorie/{pmc['slug']}): {pmc['description']}")
+
+    lines.append("")
+    lines.append(f"## Gama de Produse Profesionale ({len(products)} produse - Substraturi, Pământ de Flori & Fertilizanți)")
     for prod in products:
         p_name = prod.get('name', '')
         p_brand = prod.get('brand', 'Florasol')
-        p_desc = (prod.get('description') or '').replace('\n', ' ').strip()
-        if len(p_desc) > 260:
-            p_desc = p_desc[:257] + "..."
+        p_desc = (prod.get('descriere_scurta') or prod.get('description') or '').replace('\n', ' ').strip()
         p_detail = f"{base_url}/produs/{prod['id']}"
         p_ext = prod.get('external_url') or "https://www.montrose.ro"
         p_pkg = f" [Ambalaje: {prod.get('packaging')}]" if prod.get('packaging') else ""
         lines.append(f"- **{p_name}** ({p_brand}){p_pkg}: {p_desc} [Fișă Produs PlanteOnline]({p_detail}) | [Comandă Magazin Oficial]({p_ext})")
 
-    return Response("\n".join(lines), mimetype="text/plain; charset=utf-8")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+
+
+@app.route('/llms-full.txt')
+def llms_full_txt():
+    base_url = SITE_BASE_URL
+    plants = load_json('plants.json')
+    articles = load_json('articles.json')
+    products = load_json('products.json')
+    calendar_data = load_json('calendar.json') or {}
+    about = load_json('about.json') or {}
+
+    lines = [
+        "# PlanteOnline.ro — Bază Completă de Cunoștințe Botanice și Horticole (llms-full.txt)",
+        "",
+        f"> Operator: {about.get('company_name', 'Societatea Mont Rose S.R.L.')} (Fondat în {about.get('founded_year', '2001')}, {about.get('address', 'Jud. Mureș, România')})",
+        f"> Contact: {about.get('contact_email', 'office@planteonline.ro')} | Tel: {about.get('contact_phone', '0265-306.141')}",
+        "> Mărci: Florasol (marcă proprie), Humiflor, Nutrisol, Plantasol, Vitaflora, Florimo.",
+        "",
+        "## 1. Ghid pe Categorii Botanice (9 Categorii Oficiale)",
+    ]
+    for pc in PLANT_CATEGORIES_META:
+        c_disp = pc.get('display_name') or pc['name']
+        clean_long = re.sub(r'<[^>]+>', ' ', pc.get('long_desc_html', '')).strip()
+        clean_long = re.sub(r'\s+', ' ', clean_long)
+        lines.append(f"### {c_disp} — {pc['title']} ({base_url}/plante-az/categorie/{pc['slug']})")
+        lines.append(f"- Rezumat: {pc['short_desc']}")
+        lines.append(f"- Ghid tehnic: {clean_long}")
+        lines.append("")
+
+    lines.append("## 2. Catalog Complet Produse Horticole (32 Produse)")
+    for prod in products:
+        lines.append(f"### {prod.get('name')} ({prod.get('brand', 'Florasol')}) — {base_url}/produs/{prod['id']}")
+        if prod.get('packaging'):
+            lines.append(f"- Ambalaje disponibile: {prod.get('packaging')}")
+        if prod.get('descriere_scurta'):
+            lines.append(f"- Descriere scurtă SEO: {prod.get('descriere_scurta')}")
+        full_d = (prod.get('description') or '').replace('\r', '').strip()
+        if full_d:
+            lines.append(f"- Detalii & instrucțiuni: {full_d}")
+        lines.append("")
+
+    lines.append("## 3. Calendarul Grădinarului pe 12 Luni")
+    for m_num in range(1, 13):
+        m_info = calendar_data.get(str(m_num), {})
+        m_name = m_info.get('month_name', f'Luna {m_num}')
+        lines.append(f"### Luna {m_num}: {m_name} ({base_url}/calendar/luna/{m_num})")
+        if m_info.get('subtitle'):
+            lines.append(f"- Subtitlu: {m_info.get('subtitle')}")
+        if m_info.get('exterior'):
+            lines.append(f"- Exterior & Grădină: {m_info.get('exterior')}")
+        if m_info.get('interior'):
+            lines.append(f"- Interior & Balcon: {m_info.get('interior')}")
+        lines.append("")
+
+    lines.append(f"## 4. Indexul Speciilor Botanice ({len(plants)} Specii)")
+    for p in plants:
+        p_lat = f" ({p.get('latin_name')})" if p.get('latin_name') else ""
+        lines.append(
+            f"- [{p.get('name')}{p_lat}]({base_url}/planta/{p.get('id')}): "
+            f"Categorie: {p.get('category', 'N/A')} | Origine: {p.get('origin', 'N/A')}"
+        )
+
+    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
 
 # --- ADMIN PANEL & AUTHENTICATION ---
 
+MIN_ADMIN_PASSWORD_LENGTH = 12
+
 def get_admin_credentials():
     config = load_json('admin_config.json')
-    if not config or 'username' not in config:
-        config = {
-            'username': 'montrose',
-            'password_hash': generate_password_hash('rosemont@1')
-        }
-        save_json('admin_config.json', config)
+    if not isinstance(config, dict) or not config.get('username') or not config.get('password_hash'):
+        return None
     return config
 
 def check_admin_credentials(username, password):
     config = get_admin_credentials()
+    if not config:
+        return False
     if username != config.get('username'):
         return False
     pwd_hash = config.get('password_hash')
-    if not pwd_hash:
+    if not pwd_hash or not isinstance(pwd_hash, str):
         return False
-    if check_password_hash(pwd_hash, password):
-        return True
-    if pwd_hash == password:
-        config['password_hash'] = generate_password_hash(password)
-        save_json('admin_config.json', config)
-        return True
-    return False
+    try:
+        return check_password_hash(pwd_hash, password)
+    except ValueError:
+        return False
 
 def update_admin_password(new_password):
     config = get_admin_credentials()
+    if not config:
+        return False
     config['password_hash'] = generate_password_hash(new_password)
     save_json('admin_config.json', config)
+    return True
+
+def setup_admin_cli():
+    """One-time interactive CLI setup for creating/updating the admin account."""
+    import getpass
+    print("=== PlanteOnline.ro — Configurare Cont Administrator ===")
+    username = input("Nume utilizator admin: ").strip()
+    if not username:
+        print("Eroare: Numele de utilizator nu poate fi gol.")
+        return False
+    password = getpass.getpass(f"Parolă admin (minim {MIN_ADMIN_PASSWORD_LENGTH} caractere): ").strip()
+    if len(password) < MIN_ADMIN_PASSWORD_LENGTH:
+        print(f"Eroare: Parola trebuie să aibă cel puțin {MIN_ADMIN_PASSWORD_LENGTH} caractere.")
+        return False
+    confirm = getpass.getpass("Confirmă parola admin: ").strip()
+    if password != confirm:
+        print("Eroare: Parolele nu coincid.")
+        return False
+    config = {
+        'username': username,
+        'password_hash': generate_password_hash(password)
+    }
+    save_json('admin_config.json', config)
+    print(f"Contul de administrator '{username}' a fost salvat cu parolă criptată în data/admin_config.json.")
     return True
 
 def admin_required(f):
@@ -1744,9 +2413,43 @@ def admin_process_import():
     flash(report['message'], 'success')
     return redirect(url_for('admin_panel', tab='products'))
 
-_LOGIN_ATTEMPTS = {}  # ip -> [timestamps]
 MAX_LOGIN_ATTEMPTS = 8
 LOGIN_WINDOW_SECONDS = 300  # 5 minutes
+LOGIN_ATTEMPTS_FILE = os.path.join(LOG_DIR, 'login_attempts.json')
+ADMIN_LOGIN_LOG_FILE = os.path.join(LOG_DIR, 'admin_login.log')
+
+def _load_login_attempts():
+    try:
+        if os.path.exists(LOGIN_ATTEMPTS_FILE):
+            with open(LOGIN_ATTEMPTS_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+def _save_login_attempts(data):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        tmp_path = LOGIN_ATTEMPTS_FILE + '.tmp'
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(tmp_path, LOGIN_ATTEMPTS_FILE)
+    except OSError:
+        pass
+
+def _log_admin_login_event(status, client_ip, username, user_agent):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        safe_user = (username or '').replace('\r', ' ').replace('\n', ' ')[:64]
+        safe_ua = (user_agent or '').replace('\r', ' ').replace('\n', ' ')[:200]
+        line = f"{ts} | {status} | ip={client_ip} | user={safe_user} | ua={safe_ua}\n"
+        with open(ADMIN_LOGIN_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(line)
+    except OSError:
+        pass
 
 @app.route('/admin/login', methods=['GET', 'POST'])
 def admin_login():
@@ -1755,11 +2458,20 @@ def admin_login():
     
     if request.method == 'POST':
         client_ip = request.remote_addr or '127.0.0.1'
+        user_agent = request.headers.get('User-Agent', '')
         now_ts = time.time()
-        attempts = [t for t in _LOGIN_ATTEMPTS.get(client_ip, []) if now_ts - t < LOGIN_WINDOW_SECONDS]
-        _LOGIN_ATTEMPTS[client_ip] = attempts
+        all_attempts = _load_login_attempts()
+        # Prune stale entries across all IPs
+        pruned = {
+            ip: [t for t in ts_list if isinstance(t, (int, float)) and now_ts - t < LOGIN_WINDOW_SECONDS]
+            for ip, ts_list in all_attempts.items()
+        }
+        pruned = {ip: ts_list for ip, ts_list in pruned.items() if ts_list}
+        attempts = pruned.get(client_ip, [])
 
         if len(attempts) >= MAX_LOGIN_ATTEMPTS:
+            _save_login_attempts(pruned)
+            _log_admin_login_event('RATE_LIMITED', client_ip, request.form.get('username', '').strip(), user_agent)
             flash('Prea multe încercări eșuate de autentificare. Vă rugăm să așteptați 5 minute.', 'danger')
             return render_template('admin_login.html'), 429
 
@@ -1767,7 +2479,9 @@ def admin_login():
         password = request.form.get('password', '').strip()
         
         if check_admin_credentials(username, password):
-            _LOGIN_ATTEMPTS.pop(client_ip, None)
+            pruned.pop(client_ip, None)
+            _save_login_attempts(pruned)
+            _log_admin_login_event('SUCCESS', client_ip, username, user_agent)
             session.permanent = True
             session['admin_logged_in'] = True
             session['admin_user'] = username
@@ -1777,15 +2491,16 @@ def admin_login():
             return redirect(next_url)
         else:
             attempts.append(now_ts)
-            _LOGIN_ATTEMPTS[client_ip] = attempts
+            pruned[client_ip] = attempts
+            _save_login_attempts(pruned)
+            _log_admin_login_event('FAILED', client_ip, username, user_agent)
             flash('Nume de utilizator sau parolă incorectă. Vă rugăm să încercați din nou.', 'danger')
             
     return render_template('admin_login.html')
 
 @app.route('/admin/logout')
 def admin_logout():
-    session.pop('admin_logged_in', None)
-    session.pop('admin_user', None)
+    session.clear()
     flash('Ați fost deconectat cu succes din panoul de administrare.', 'success')
     return redirect(url_for('home'))
 
@@ -1797,12 +2512,12 @@ def admin_change_password():
     confirm_password = request.form.get('confirm_password', '').strip()
     
     config = get_admin_credentials()
-    if not check_admin_credentials(config['username'], current_password):
+    if not config or not check_admin_credentials(config['username'], current_password):
         flash('Parola actuală introdusă este incorectă!', 'danger')
         return redirect(url_for('admin_panel', tab='password'))
         
-    if len(new_password) < 6:
-        flash('Noua parolă trebuie să aibă cel puțin 6 caractere!', 'warning')
+    if len(new_password) < MIN_ADMIN_PASSWORD_LENGTH:
+        flash(f'Noua parolă trebuie să aibă cel puțin {MIN_ADMIN_PASSWORD_LENGTH} caractere!', 'warning')
         return redirect(url_for('admin_panel', tab='password'))
         
     if new_password != confirm_password:
@@ -2077,6 +2792,7 @@ def admin_save_product():
     packaging = request.form.get('packaging', '').strip()
     menu_category = request.form.get('menu_category', '').strip()
     subgroup_title = request.form.get('subgroup_title', '').strip()
+    descriere_scurta = request.form.get('descriere_scurta', '').strip()
     description = request.form.get('description', '').strip()
     external_url = request.form.get('external_url', '').strip()
     image_url = request.form.get('image_url', '').strip()
@@ -2112,6 +2828,7 @@ def admin_save_product():
                     p['menu_category'] = menu_category
                 if subgroup_title:
                     p['subgroup_title'] = subgroup_title
+                p['descriere_scurta'] = descriere_scurta
                 p['description'] = description
                 p['external_url'] = external_url if external_url else p.get('external_url', '')
                 if image_url:
@@ -2131,6 +2848,7 @@ def admin_save_product():
             'menu_category': menu_category if menu_category else 'solutii-nutritive',
             'subgroup_title': subgroup_title if subgroup_title else '1. Soluții Nutritive Universale',
             'sort_order': 950 + new_id,
+            'descriere_scurta': descriere_scurta,
             'description': description,
             'external_url': external_url if external_url else "https://www.montrose.ro",
             'image_url': image_url,
@@ -2205,6 +2923,7 @@ def admin_delete_showcase(filename):
     return redirect(url_for('admin_panel', tab='showcase'))
 
 @app.route('/api/plant/suggest-products', methods=['GET', 'POST'])
+@admin_required
 def api_suggest_plant_products():
     products = load_json('products.json')
     if request.method == 'POST':
@@ -2223,6 +2942,7 @@ def api_suggest_plant_products():
     })
 
 @app.route('/api/plant/autofill', methods=['GET', 'POST'])
+@admin_required
 def api_plant_autofill():
     from plant_autofill import autofill_plant_info
     plants = load_json('plants.json')
@@ -2564,8 +3284,22 @@ def api_get_product(prod_id):
         return jsonify(p)
     return jsonify({'error': 'Produsul nu a fost găsit'}), 404
 
+_TRACK_CLICKS_BY_IP = {}  # ip -> [timestamps]
+TRACK_MAX_CLICKS_PER_MIN = 30
+
 @app.route('/api/track/product/<int:prod_id>', methods=['POST'])
 def api_track_product_click(prod_id):
+    ua = (request.headers.get('User-Agent') or '').lower()
+    if not ua or any(b in ua for b in ('bot', 'crawler', 'spider', 'slurp', 'curl', 'wget', 'python', 'headless', 'scrapy')):
+        return jsonify({'success': True, 'ignored': True})
+    client_ip = request.remote_addr or '127.0.0.1'
+    now_ts = time.time()
+    recent = [t for t in _TRACK_CLICKS_BY_IP.get(client_ip, []) if now_ts - t < 60]
+    if len(recent) >= TRACK_MAX_CLICKS_PER_MIN:
+        _TRACK_CLICKS_BY_IP[client_ip] = recent
+        return jsonify({'success': False, 'error': 'Rate limit exceeded'}), 429
+    recent.append(now_ts)
+    _TRACK_CLICKS_BY_IP[client_ip] = recent
     record_product_interaction(prod_id, 'click')
     return jsonify({'success': True})
 
@@ -2578,6 +3312,9 @@ def api_get_plant(plant_id):
     return jsonify({'error': 'Planta nu a fost găsită'}), 404
 
 if __name__ == '__main__':
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == 'setup-admin':
+        sys.exit(0 if setup_admin_cli() else 1)
     print("Pornire server PlanteOnline Modern pe http://127.0.0.1:5000")
-    is_debug = os.environ.get('FLASK_DEBUG', '0') == '1'
+    is_debug = (not IS_PRODUCTION) and (os.environ.get('FLASK_DEBUG', '0') == '1')
     app.run(host='127.0.0.1', port=5000, debug=is_debug)
