@@ -79,17 +79,121 @@
                 {% endfor %}
             </tbody>
         </table>
+        <div id="credits-load-sentinel" class="py-4 text-center text-xs text-stone-400">
+            {% if total_credited > initial_limit %}
+            Se încarcă mai multe atribuiri la derulare...
+            {% endif %}
+        </div>
     </div>
 </div>
 
 <script>
-function filterCreditsTable(q) {
-    var term = (q || '').toLowerCase().trim();
-    var rows = document.querySelectorAll('#credits-table-body .credit-row');
-    for (var i = 0; i < rows.length; i++) {
-        var txt = rows[i].textContent.toLowerCase();
-        rows[i].style.display = (!term || txt.indexOf(term) !== -1) ? '' : 'none';
+(function() {
+    var tbody = document.getElementById('credits-table-body');
+    var sentinel = document.getElementById('credits-load-sentinel');
+    var offset = {{ initial_limit }};
+    var hasMore = {{ 'true' if total_credited > initial_limit else 'false' }};
+    var loading = false;
+    var activeQuery = '';
+    var searchTimer = null;
+
+    function buildRow(row) {
+        var tr = document.createElement('tr');
+        tr.className = 'hover:bg-stone-50/80 transition-colors credit-row';
+
+        var td1 = document.createElement('td');
+        td1.className = 'py-2 px-3 font-medium text-stone-900';
+        var aPlant = document.createElement('a');
+        aPlant.href = '/planta/' + encodeURIComponent(row.plant_id);
+        aPlant.className = 'hover:text-botanic-700 hover:underline';
+        aPlant.textContent = row.plant_name || '';
+        td1.appendChild(aPlant);
+        if (row.latin_name) {
+            var sp = document.createElement('span');
+            sp.className = 'text-stone-400 italic text-[11px] block';
+            sp.textContent = row.latin_name;
+            td1.appendChild(sp);
+        }
+        tr.appendChild(td1);
+
+        var td2 = document.createElement('td');
+        td2.className = 'py-2 px-3 text-stone-700';
+        td2.textContent = row.author || '';
+        tr.appendChild(td2);
+
+        var td3 = document.createElement('td');
+        td3.className = 'py-2 px-3 whitespace-nowrap';
+        if (row.license_url) {
+            var aLic = document.createElement('a');
+            aLic.href = row.license_url;
+            aLic.target = '_blank';
+            aLic.rel = 'noopener noreferrer nofollow';
+            aLic.className = 'inline-flex items-center px-2 py-0.5 rounded-md bg-botanic-50 text-botanic-800 border border-botanic-200/70 font-semibold text-[11px] hover:bg-botanic-100';
+            aLic.textContent = row.license || '';
+            td3.appendChild(aLic);
+        } else {
+            var sLic = document.createElement('span');
+            sLic.className = 'inline-flex items-center px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 font-semibold text-[11px]';
+            sLic.textContent = row.license || '';
+            td3.appendChild(sLic);
+        }
+        tr.appendChild(td3);
+
+        var td4 = document.createElement('td');
+        td4.className = 'py-2 px-3 whitespace-nowrap';
+        var aSrc = document.createElement('a');
+        aSrc.href = row.source_url || '#';
+        aSrc.target = '_blank';
+        aSrc.rel = 'noopener noreferrer nofollow';
+        aSrc.className = 'text-botanic-700 hover:underline font-medium';
+        aSrc.textContent = (row.source || 'Wikimedia Commons') + ' ↗';
+        td4.appendChild(aSrc);
+        tr.appendChild(td4);
+
+        return tr;
     }
-}
+
+    function loadMore(reset) {
+        if (loading || (!hasMore && !reset)) return;
+        loading = true;
+        if (reset) {
+            offset = 0;
+            hasMore = true;
+            tbody.textContent = '';
+        }
+        var url = '/api/credite-foto?offset=' + offset + '&limit=80' + (activeQuery ? '&q=' + encodeURIComponent(activeQuery) : '');
+        fetch(url)
+            .then(function(r) { return r.ok ? r.json() : { rows: [], has_more: false }; })
+            .then(function(data) {
+                var frag = document.createDocumentFragment();
+                (data.rows || []).forEach(function(row) { frag.appendChild(buildRow(row)); });
+                tbody.appendChild(frag);
+                offset += (data.rows || []).length;
+                hasMore = !!data.has_more;
+                if (sentinel) {
+                    sentinel.textContent = hasMore ? 'Se încarcă mai multe atribuiri la derulare...' : '';
+                }
+            })
+            .catch(function() {})
+            .finally(function() { loading = false; });
+    }
+
+    if ('IntersectionObserver' in window && sentinel) {
+        var obs = new IntersectionObserver(function(entries) {
+            if (entries[0] && entries[0].isIntersecting && hasMore) {
+                loadMore(false);
+            }
+        }, { rootMargin: '250px' });
+        obs.observe(sentinel);
+    }
+
+    window.filterCreditsTable = function(q) {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function() {
+            activeQuery = (q || '').trim();
+            loadMore(true);
+        }, 200);
+    };
+})();
 </script>
 {% endblock %}

@@ -36,7 +36,7 @@
     <meta name="theme-color" content="#15803d">
     <meta name="robots" content="{% if request.path.startswith('/admin') %}noindex, nofollow{% else %}index, follow, max-image-preview:large, max-snippet:-1{% endif %}">
     {% if request.path.startswith('/admin') %}<meta name="csrf-token" content="{{ csrf_token() }}">{% endif %}
-    <meta name="description" content="{% block meta_description %}PlanteOnline.ro - Enciclopedie botanică cu peste {{ plants_count_badge }} de specii de plante A-Z, calendarul grădinarului pe 12 luni, sfaturi practice de îngrijire și substraturi & fertilizanți profesionali Florasol, Humiflor, Nutrisol, Plantasol, Vitaflora și Florimo.{% endblock %}">
+    <meta name="description" content="{% block meta_description %}Enciclopedie botanică cu {{ total_catalog_plants }} specii de plante A-Z, calendarul grădinarului pe 12 luni, sfaturi practice și substraturi profesionale.{% endblock %}">
     <link rel="canonical" href="{% block canonical_url %}{{ canonical_page_url }}{% endblock %}">
     <meta property="og:site_name" content="PlanteOnline.ro">
     <meta property="og:type" content="{% block og_type %}website{% endblock %}">
@@ -46,7 +46,7 @@
     <meta property="og:description" content="{{ self.meta_description() }}">
     {% block og_image %}{% endblock %}
     <meta name="twitter:card" content="summary_large_image">
-    <title>{% block title %}Plante Online - Ghidul Tău Botanic & Îngrijirea Plantelor{% endblock %}</title>
+    <title>{% block title %}PlanteOnline.ro – Ghid Botanic & Îngrijirea Plantelor{% endblock %}</title>
     <!-- Schema.org JSON-LD for SEO & GEO (AI Search Engines) -->
     <script type="application/ld+json">
     {
@@ -424,7 +424,7 @@
                             <i data-lucide="chevron-right" class="w-4 h-4 stroke-[2.5]"></i>
                         </button>
 
-                        {% for prod in sidebar_products %}
+                        {% for prod in sidebar_products[:1] %}
                         <div class="product-slide {% if loop.first %}block{% else %}hidden{% endif %} transition-all duration-300" 
                              data-index="{{ loop.index0 }}" 
                              data-product-id="{{ prod.id }}"
@@ -433,9 +433,17 @@
                                  onclick="window.location.href='{{ url_for('product_detail', product_id=prod.id) }}'">
                                 
                                 <!-- Brand badge -->
+                                {% set sb_bslug = brand_slug_for(prod.brand or 'Florasol') %}
+                                {% if sb_bslug %}
+                                <a href="{{ url_for('brand_view', brand_slug=sb_bslug) }}" onclick="event.stopPropagation()"
+                                   class="absolute top-2.5 left-2.5 bg-white/90 hover:bg-botanic-50 backdrop-blur-sm shadow-xs border border-stone-200 text-botanic-800 text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors">
+                                    {{ prod.brand or 'Florasol' }}
+                                </a>
+                                {% else %}
                                 <span class="absolute top-2.5 left-2.5 bg-white/90 backdrop-blur-sm shadow-xs border border-stone-200 text-botanic-800 text-[10px] font-bold px-2 py-0.5 rounded-md">
                                     {{ prod.brand or 'Florasol' }}
                                 </span>
+                                {% endif %}
 
                                 <!-- Image Container -->
                                 <div class="w-full h-44 my-2 flex items-center justify-center overflow-hidden rounded-xl bg-white p-2 border border-stone-100">
@@ -462,6 +470,7 @@
                                 </p>
 
                                 <a href="{{ url_for('product_detail', product_id=prod.id) }}"
+                                   aria-label="Vezi produsul {{ prod.name }}"
                                    onclick="event.stopPropagation()"
                                    class="mt-3 w-full py-2 px-3 bg-botanic-700 hover:bg-botanic-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center space-x-1.5 shadow-sm transition-colors">
                                     <span>Vezi produsul</span>
@@ -609,25 +618,25 @@
                         <span class="text-[11px] font-bold uppercase tracking-wider text-stone-400 block mb-2">Urmărește-ne:</span>
                         <div class="flex items-center space-x-2">
                             {% if social_media.facebook_enabled and social_media.facebook_url %}
-                            <a href="{{ social_media.facebook_url }}" target="_blank" rel="noopener noreferrer" aria-label="Facebook"
+                            <a href="{{ social_media.facebook_url }}" target="_blank" rel="noopener noreferrer" aria-label="PlanteOnline pe Facebook"
                                class="w-8 h-8 rounded-lg bg-stone-800 hover:bg-blue-600 text-stone-300 hover:text-white flex items-center justify-center transition-colors">
                                 <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
                             </a>
                             {% endif %}
                             {% if social_media.instagram_enabled and social_media.instagram_url %}
-                            <a href="{{ social_media.instagram_url }}" target="_blank" rel="noopener noreferrer" aria-label="Instagram"
+                            <a href="{{ social_media.instagram_url }}" target="_blank" rel="noopener noreferrer" aria-label="PlanteOnline pe Instagram"
                                class="w-8 h-8 rounded-lg bg-stone-800 hover:bg-pink-600 text-stone-300 hover:text-white flex items-center justify-center transition-colors">
                                 <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/></svg>
                             </a>
                             {% endif %}
                             {% if social_media.tiktok_enabled and social_media.tiktok_url %}
-                            <a href="{{ social_media.tiktok_url }}" target="_blank" rel="noopener noreferrer" aria-label="TikTok"
+                            <a href="{{ social_media.tiktok_url }}" target="_blank" rel="noopener noreferrer" aria-label="PlanteOnline pe TikTok"
                                class="w-8 h-8 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 hover:text-white flex items-center justify-center transition-colors">
                                 <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.53a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3 15.25a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V9.08a8.2 8.2 0 0 0 3.91 1.03V6.69z"/></svg>
                             </a>
                             {% endif %}
                             {% if social_media.pinterest_enabled and social_media.pinterest_url %}
-                            <a href="{{ social_media.pinterest_url }}" target="_blank" rel="noopener noreferrer" aria-label="Pinterest"
+                            <a href="{{ social_media.pinterest_url }}" target="_blank" rel="noopener noreferrer" aria-label="PlanteOnline pe Pinterest"
                                class="w-8 h-8 rounded-lg bg-stone-800 hover:bg-red-600 text-stone-300 hover:text-white flex items-center justify-center transition-colors">
                                 <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 0a12 12 0 0 0-4.37 23.18c-.06-.94-.1-2.4.02-3.44l.87-3.7s-.22-.44-.22-1.1c0-1.03.6-1.8 1.34-1.8.63 0 .94.47.94 1.04 0 .63-.4 1.58-.61 2.46-.17.74.37 1.34 1.1 1.34 1.32 0 2.34-1.39 2.34-3.4 0-1.78-1.28-3.02-3.11-3.02-2.27 0-3.6 1.7-3.6 3.46 0 .69.26 1.42.59 1.82.07.08.08.15.06.23l-.22.92c-.04.14-.13.17-.25.11-1-.46-1.62-1.92-1.62-3.09 0-2.52 1.83-4.83 5.28-4.83 2.8 0 4.97 2 4.97 4.67 0 2.78-1.75 5.02-4.18 5.02-.82 0-1.58-.43-1.85-.93l-.5 1.92c-.18.7-.67 1.58-1 2.11A11.96 11.96 0 0 0 12 24c6.63 0 12-5.37 12-12S18.63 0 12 0z"/></svg>
                             </a>
@@ -668,7 +677,7 @@
                 <div class="space-y-3">
                     <h4 class="text-white text-sm font-bold uppercase tracking-wider mb-4">Informații & Legal</h4>
                     <p class="text-xs text-stone-400 leading-relaxed text-justify">
-                        Producător și deținător al mărcii <strong>Florasol</strong> pentru pământ de flori și fertilizanți, respectiv distribuitor oficial al gamei de produse <strong>Humiflor</strong>, <strong>Nutrisol</strong>, <strong>Plantasol</strong>, <strong>Vitaflora</strong> și <strong>Florimo</strong>.
+                        Producător și deținător al mărcii <a href="{{ url_for('brand_view', brand_slug='florasol') }}" class="font-bold text-stone-200 hover:text-botanic-400 underline-offset-2 hover:underline">Florasol</a> pentru pământ de flori și fertilizanți, respectiv distribuitor oficial al gamei de produse <a href="{{ url_for('brand_view', brand_slug='humiflor') }}" class="font-bold text-stone-200 hover:text-botanic-400 underline-offset-2 hover:underline">Humiflor</a>, <a href="{{ url_for('brand_view', brand_slug='nutrisol') }}" class="font-bold text-stone-200 hover:text-botanic-400 underline-offset-2 hover:underline">Nutrisol</a>, <a href="{{ url_for('brand_view', brand_slug='plantasol') }}" class="font-bold text-stone-200 hover:text-botanic-400 underline-offset-2 hover:underline">Plantasol</a>, <a href="{{ url_for('brand_view', brand_slug='vitaflora') }}" class="font-bold text-stone-200 hover:text-botanic-400 underline-offset-2 hover:underline">Vitaflora</a> și <strong>Florimo</strong>.
                     </p>
                     <div class="text-xs text-stone-400 space-y-1.5 pt-1">
                         {% if about_meta and about_meta.contact_email %}
@@ -680,7 +689,7 @@
                         {% if about_meta and about_meta.contact_phone %}
                         <div class="flex items-center space-x-2">
                             <i data-lucide="phone" class="w-3.5 h-3.5 text-botanic-400 shrink-0"></i>
-                            <a href="tel:{{ about_meta.contact_phone|replace(' ', '')|replace('-', '') }}" class="hover:text-botanic-300 transition-colors">{{ about_meta.contact_phone }}</a>
+                            <a href="tel:{{ about_meta.contact_phone | tel_href }}" class="hover:text-botanic-300 transition-colors">{{ about_meta.contact_phone }}</a>
                         </div>
                         {% endif %}
                     </div>
@@ -786,7 +795,7 @@
     </button>
 
     <!-- Custom JavaScript -->
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=20261026_dnd"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=20261223"></script>
     <script>
         if (window.lucide) { lucide.createIcons(); } else { document.addEventListener('DOMContentLoaded', function() { if (window.lucide) lucide.createIcons(); }); }
         (function() {

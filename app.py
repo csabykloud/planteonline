@@ -7,6 +7,7 @@ import re
 import hmac
 import secrets
 import urllib.parse
+import unicodedata
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, send_from_directory, session, abort, Response
 from markupsafe import escape
 from werkzeug.utils import secure_filename
@@ -101,6 +102,50 @@ for d in [DATA_DIR, LOG_DIR, UPLOAD_FOLDER, IMPORT_DIR, PRODUSE_DIR, SHOWCASE_DI
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB max upload size (DoS protection)
 
+def slugify_upload_filename(raw_filename):
+    """Sanitize and slugify uploaded filenames to lowercase ASCII hyphens without spaces."""
+    safe = secure_filename(raw_filename or '')
+    if not safe:
+        return ''
+    base, ext = os.path.splitext(safe)
+    base = unicodedata.normalize('NFKD', base).encode('ascii', 'ignore').decode('ascii').lower()
+    base = re.sub(r'[^a-z0-9]+', '-', base).strip('-') or 'upload'
+    return f"{base}{ext.lower()}"
+
+LEGACY_UPLOAD_IMAGE_REDIRECTS = {
+    "prod_2026_Florasol Amestec turba Universal.webp": "florasol-amestec-turba-universal.webp",
+    "prod_2026_Humiflor Amestec turba Universal 20L.webp": "humiflor-amestec-turba-universal-20l.webp",
+    "prod_2026_Plantasol Amestec turba  Universal.webp": "plantasol-amestec-turba-universal.webp",
+    "prod_2026_Humiflor Substrat Orhidee.webp": "humiflor-substrat-orhidee.webp",
+    "prod_2026_Nutrisol plante de camera.webp": "nutrisol-plante-de-camera.webp",
+    "prod_2026_Nutrisol straturi inaltate.webp": "nutrisol-straturi-inaltate.webp",
+    "prod_2026_Nutrislo Substrat Muscate.webp": "nutrislo-substrat-muscate.webp",
+    "prod_2026_Florasol Solutie Nutritiva Universal.webp": "florasol-solutie-nutritiva-universal.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva Universal 1l.webp": "vitaflora-solutie-nutritiva-universal-1l.webp",
+    "prod_2026_Florasol Solutie Nutritiva Muscate si plante de balcon.webp": "florasol-solutie-nutritiva-muscate-si-plante-de-balcon.webp",
+    "prod_2026_Nutrisol Solutie Nutritiva pt Muscate si plante de balcon.webp": "nutrisol-solutie-nutritiva-pt-muscate-si-plante-de-balcon.webp",
+    "prod_2026_Humiflor Solutie Nutritiva Plante de balcon.webp": "humiflor-solutie-nutritiva-plante-de-balcon.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Muscate 1l.webp": "vitaflora-solutie-nutritiva-pt-muscate-1l.webp",
+    "prod_2026_Humiflor Solutie Nutritiva Plante de camera.webp": "humiflor-solutie-nutritiva-plante-de-camera.webp",
+    "prod_2026_Nutrisol Solutie Nutritiva Plante Camera.webp": "nutrisol-solutie-nutritiva-plante-camera.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Plante decorative cu frunze 1l.webp": "vitaflora-solutie-nutritiva-pt-plante-decorative-cu-frunze-1l.webp",
+    "prod_2026_Humiflor Solutie Nutritiva Plante de gradina.webp": "humiflor-solutie-nutritiva-plante-de-gradina.webp",
+    "prod_2026_Nutrisol Solutie Nutritiva Plante de Gradina.webp": "nutrisol-solutie-nutritiva-plante-de-gradina.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Plante decorative cu Flori  1l.webp": "vitaflora-solutie-nutritiva-pt-plante-decorative-cu-flori-1l.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Stimularea infloririi 1l.webp": "vitaflora-solutie-nutritiva-pt-stimularea-infloririi-1l.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Gazon 1l.webp": "vitaflora-solutie-nutritiva-pt-gazon-1l.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva Plante Curgatoare 1L.webp": "vitaflora-solutie-nutritiva-plante-curgatoare-1l.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Orhidee 500ml.webp": "vitaflora-solutie-nutritiva-pt-orhidee-500ml.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Cactus 500ml.webp": "vitaflora-solutie-nutritiva-pt-cactus-500ml.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Conifere 1l.webp": "vitaflora-solutie-nutritiva-pt-conifere-1l.webp",
+    "prod_2026_Vitaflora Solutie Nutritiva pt Capsuni si Legume 1l.webp": "vitaflora-solutie-nutritiva-pt-capsuni-si-legume-1l.webp",
+    "prod_2026_Nutrisol Solutie de ingrijire ecologica a plantelor.webp": "nutrisol-solutie-de-ingrijire-ecologica-a-plantelor.webp",
+    "prod_2026_Nutrisol Solutie de ingrijire organica a plantelor.webp": "nutrisol-solutie-de-ingrijire-organica-a-plantelor.webp",
+    "prod_2026_Baton fertilizant plante cu flori.webp": "baton-fertilizant-plante-cu-flori.webp",
+    "prod_2026_Baton fertilizant plante cu frunze.webp": "baton-fertilizant-plante-cu-frunze.webp",
+    "prod_2026_Baton fertilizant orhidee.webp": "baton-fertilizant-orhidee.webp",
+}
+
 def allowed_file(filename, file_obj=None):
     """
     Validates filename extension, blocks dangerous double extensions (e.g. shell.php.jpg),
@@ -170,12 +215,18 @@ def load_json(filename):
 
 def save_json(filename, data):
     filepath = os.path.join(DATA_DIR, filename)
-    with open(filepath, 'w', encoding='utf-8') as f:
+    tmp_path = f"{filepath}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    with open(tmp_path, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp_path, filepath)
 
 # --- ANALYTICS & STATS HELPERS ---
 def get_analytics():
-    data = load_json('analytics.json')
+    try:
+        data = load_json('analytics.json')
+    except (json.JSONDecodeError, OSError) as e:
+        app.logger.error(f"Corrupted analytics.json recovered safely: {e}")
+        data = {}
     if not data or not isinstance(data, dict) or 'traffic' not in data:
         data = {
             'traffic': {
@@ -464,6 +515,13 @@ def redirect_www_to_apex():
         if not path.startswith('/'):
             path = '/' + path
         return redirect(f"{SITE_BASE_URL}{path}", code=301)
+    # 301-redirect legacy space-containing product image URLs to clean slugified URLs
+    req_path = request.path or ''
+    if req_path.startswith('/static/uploads/'):
+        old_name = req_path[len('/static/uploads/'):]
+        new_name = LEGACY_UPLOAD_IMAGE_REDIRECTS.get(old_name)
+        if new_name:
+            return redirect(f"{SITE_BASE_URL}/static/uploads/{new_name}", code=301)
     return None
 
 @app.before_request
@@ -489,6 +547,29 @@ def auto_track_visitor():
     if utm or (referrer and not is_internal_ref):
         source = classify_referrer(referrer, utm)
         record_visit(source, path[:120], referrer)
+
+@app.template_filter('plant_seo_title')
+def plant_seo_title_filter(plant):
+    name = (plant.get('name') or '').strip()
+    latin = (plant.get('latin_name') or '').strip()
+    if latin and latin.lower() not in name.lower():
+        core = f"{name} ({latin})"
+    else:
+        core = name or latin or 'Plantă'
+    full = f"{core} – îngrijire | PlanteOnline"
+    if len(full) <= 65:
+        return full
+    short = f"{core} – îngrijire"
+    if len(short) <= 65:
+        return short
+    return f"{name} – îngrijire | PlanteOnline" if len(f"{name} – îngrijire | PlanteOnline") <= 65 else name
+
+@app.template_filter('tel_href')
+def tel_href_filter(phone):
+    digits = re.sub(r'[^0-9+]', '', str(phone or ''))
+    if digits.startswith('0') and len(digits) == 10:
+        return '+4' + digits
+    return digits
 
 # Template filter to render articles in clean, readable typography matching product descriptions
 @app.template_filter('format_article')
@@ -951,7 +1032,7 @@ def inject_globals():
     about = load_json('about.json')
     plants = load_json('plants.json')
     total_catalog_plants = len(plants) if isinstance(plants, list) else 468
-    plants_count_badge = f"{(total_catalog_plants // 10) * 10}+"
+    plants_count_badge = str(total_catalog_plants)
     
     # Calculate categories with dynamic counts
     category_counts = {}
@@ -1075,6 +1156,8 @@ def inject_globals():
         'social_media': social,
         'total_catalog_plants': total_catalog_plants,
         'plants_count_badge': plants_count_badge,
+        'brands_meta': BRANDS_META,
+        'brand_slug_for': brand_slug_for,
         'site_base_url': SITE_BASE_URL,
         'canonical_page_url': f"{SITE_BASE_URL}{request.path or '/'}"
     }
@@ -1247,8 +1330,7 @@ def article_detail(article_id):
             break
     
     if not target:
-        flash('Articolul căutat nu a fost găsit.', 'warning')
-        return redirect(url_for('articles_list'))
+        abort(404)
     
     # Save view count increment safely
     try:
@@ -1291,12 +1373,16 @@ def plants_az(letter=None, cat_slug=None):
     search_query = request.args.get('q', '').strip().lower()
     subtype_filter = request.args.get('subtip', '').strip()
 
+    if letter is not None and (len(selected_letter) != 1 or not ('A' <= selected_letter <= 'Z')):
+        abort(404)
+
     # Resolve plant category from slug or subtype_filter
     active_plant_category = None
     if cat_slug:
         active_plant_category = next((c for c in PLANT_CATEGORIES_META if c['slug'] == cat_slug.lower().strip()), None)
-        if active_plant_category:
-            subtype_filter = active_plant_category['name']
+        if not active_plant_category:
+            abort(404)
+        subtype_filter = active_plant_category['name']
     elif subtype_filter:
         active_plant_category = next(
             (c for c in PLANT_CATEGORIES_META if c['name'].lower() == subtype_filter.lower() or c['slug'] == subtype_filter.lower()),
@@ -1368,7 +1454,7 @@ def plants_az(letter=None, cat_slug=None):
         total_catalog_plants=len(plants)
     )
 
-@app.route('/data/plants_search.json')
+@app.route('/api/plants-search')
 def serve_plants_search_json():
     plants = load_json('plants.json')
     compact_plants = []
@@ -1395,8 +1481,7 @@ def plant_detail(plant_id):
     
     plant = next((p for p in plants if p['id'] == plant_id), None)
     if not plant:
-        flash('Planta solicitată nu a fost găsită în catalog.', 'warning')
-        return redirect(url_for('plants_az'))
+        abort(404)
     
     # Run botanical recommendation engine
     recs = recommend_products_for_plant(plant, products)
@@ -1578,11 +1663,24 @@ def calendar_view(luna=None):
     plants = load_json('plants.json')
     
     now = datetime.datetime.now()
-    selected_month = luna if luna is not None else request.args.get('luna', default=now.month, type=int)
-    if selected_month < 1 or selected_month > 12:
-        selected_month = now.month
+    if luna is not None:
+        if luna < 1 or luna > 12:
+            abort(404)
+        selected_month = luna
+    else:
+        selected_month = request.args.get('luna', default=now.month, type=int)
+        if selected_month < 1 or selected_month > 12:
+            selected_month = now.month
 
-    selected_info = calendar.get(str(selected_month), calendar.get("10", {}))
+    selected_info = dict(calendar.get(str(selected_month), calendar.get("10", {})))
+    if not selected_info.get('season'):
+        _season_map = {
+            12: 'Iarna', 1: 'Iarna', 2: 'Iarna',
+            3: 'Primăvara', 4: 'Primăvara', 5: 'Primăvara',
+            6: 'Vara', 7: 'Vara', 8: 'Vara',
+            9: 'Toamna', 10: 'Toamna', 11: 'Toamna',
+        }
+        selected_info['season'] = _season_map.get(selected_month, '')
     
     # Find corresponding full article
     art_id = selected_info.get('article_id', 184)
@@ -1750,6 +1848,8 @@ def products_view(cat_slug=None):
     products = load_json('products.json')
     selected_cat_slug = (cat_slug or request.args.get('categorie') or '').strip().lower()
     valid_slugs = [c['slug'] for c in PRODUCT_MENU_CATEGORIES]
+    if cat_slug is not None and selected_cat_slug not in valid_slugs:
+        abort(404)
     if selected_cat_slug not in valid_slugs:
         selected_cat_slug = 'toate'
 
@@ -1789,6 +1889,22 @@ def products_view(cat_slug=None):
         })
 
     active_category_meta = next((c for c in PRODUCT_MENU_CATEGORIES if c['slug'] == selected_cat_slug), None)
+    active_category_brands = []
+    if active_category_meta:
+        seen_b = set()
+        for p in sorted_prods:
+            if p.get('menu_category') == active_category_meta['slug']:
+                b = (p.get('brand') or 'Florasol').strip()
+                if b and b not in seen_b:
+                    seen_b.add(b)
+                    active_category_brands.append(b)
+    else:
+        seen_b = set()
+        for p in sorted_prods:
+            b = (p.get('brand') or 'Florasol').strip()
+            if b and b not in seen_b:
+                seen_b.add(b)
+                active_category_brands.append(b)
 
     return render_template(
         'products.html',
@@ -1796,6 +1912,7 @@ def products_view(cat_slug=None):
         flat_products=flat_products,
         selected_category=selected_cat_slug,
         active_category_meta=active_category_meta,
+        active_category_brands=active_category_brands,
         all_products_long_desc_html=ALL_PRODUCTS_LONG_DESC_HTML,
         all_product_categories=PRODUCT_MENU_CATEGORIES
     )
@@ -1977,6 +2094,71 @@ def product_detail(product_id):
         product_showcase_images=product_showcase_images
     )
 
+
+# --- BRAND PAGES (/marca/<brand_slug>) ---
+BRANDS_META = [
+    {
+        'slug': 'florasol',
+        'name': 'Florasol',
+        'tagline': 'Marcă Proprie Mont Rose S.R.L.',
+        'title': 'Produse Florasol – Pământ & Fertilizanți | PlanteOnline.ro',
+        'meta_description': 'Descoperă gama completă Florasol: amestec de turbă universal, soluții nutritive lichide și soluții de îngrijire pentru plante de apartament, balcon și grădină.',
+        'intro': 'Florasol este marca proprie a Societății Mont Rose S.R.L., dezvoltată în România din 2001. Gama reunește amestecuri profesionale de turbă cu pH optim controlat, soluții nutritive lichide și produse de îngrijire testate pentru plante de interior, balcon și grădină.'
+    },
+    {
+        'slug': 'humiflor',
+        'name': 'Humiflor',
+        'tagline': 'Substraturi & Fertilizanți Profesionali',
+        'title': 'Produse Humiflor – Substraturi & Nutrienți | PlanteOnline.ro',
+        'meta_description': 'Explorează gama Humiflor: substrat pentru orhidee, pământ universal de flori și soluții nutritive lichide pentru plante de apartament, balcon și grădină.',
+        'intro': 'Humiflor oferă substraturi speciale și soluții nutritive concentrate cu conținut echilibrat de macro- și microelemente, concepute pentru o înrădăcinare viguroasă și înflorire abundentă la plantele ornamentale de cameră, balcon și grădină.'
+    },
+    {
+        'slug': 'nutrisol',
+        'name': 'Nutrisol',
+        'tagline': 'Nutriție & Protecție Ecologică',
+        'title': 'Produse Nutrisol – Substraturi & Îngrijire | PlanteOnline.ro',
+        'meta_description': 'Gama Nutrisol: substraturi pentru mușcate, plante de cameră și straturi înălțate, îngrășăminte lichide și soluții ecologice și organice de îngrijire.',
+        'intro': 'Nutrisol combină substraturi specializate pentru mușcate, plante de apartament și straturi înălțate cu soluții nutritive lichide și tratamente ecologice și organice de îngrijire, ideale pentru grădinăritul modern și responsabil.'
+    },
+    {
+        'slug': 'plantasol',
+        'name': 'Plantasol',
+        'tagline': 'Amestecuri de Turbă & Substraturi',
+        'title': 'Produse Plantasol – Pământ de Flori | PlanteOnline.ro',
+        'meta_description': 'Descoperă pământul de flori și amestecurile de turbă Plantasol: substrat aerat cu structură echilibrată pentru plantare și transplantare la interior și exterior.',
+        'intro': 'Plantasol furnizează amestecuri universale de turbă și pământ de flori cu structură aerată și capacitate ridicată de reținere a apei, potrivite pentru plantarea și transplantarea plantelor ornamentale de interior și grădină.'
+    },
+    {
+        'slug': 'vitaflora',
+        'name': 'Vitaflora',
+        'tagline': 'Îngrășăminte Lichide & Batoane Fertilizante',
+        'title': 'Produse Vitaflora – Fertilizanți Plante | PlanteOnline.ro',
+        'meta_description': 'Catalogul complet Vitaflora: soluții nutritive lichide dedicate (mușcate, orhidee, cactuși, conifere, legume, gazon) și batoane fertilizante cu eliberare lentă.',
+        'intro': 'Vitaflora este una dintre cele mai apreciate game de fertilizanți specializați, incluzând soluții nutritive lichide formulate pe tipuri de plante (mușcate, orhidee, cactuși, conifere, căpșuni și legume, gazon) precum și batoane fertilizante practice.'
+    },
+]
+BRANDS_BY_SLUG = {b['slug']: b for b in BRANDS_META}
+BRAND_SLUG_LOOKUP = {b['name'].lower(): b['slug'] for b in BRANDS_META}
+
+def brand_slug_for(brand_name):
+    if not brand_name:
+        return None
+    return BRAND_SLUG_LOOKUP.get(str(brand_name).strip().lower())
+
+@app.route('/marca/<brand_slug>')
+def brand_view(brand_slug):
+    brand_meta = BRANDS_BY_SLUG.get((brand_slug or '').strip().lower())
+    if not brand_meta:
+        abort(404)
+    products = load_json('products.json')
+    matched = [
+        enrich_product_card(p)
+        for p in products
+        if (p.get('brand') or 'Florasol').strip().lower() == brand_meta['name'].lower()
+    ]
+    return render_template('brand.html', brand_meta=brand_meta, brand_products=matched)
+
 @app.route('/despre-noi')
 def about_view():
     about = load_json('about.json')
@@ -1997,8 +2179,54 @@ def legal_privacy():
 def legal_cookies():
     return render_template('legal.html', page_type='cookies', page_title='Politica de Utilizare Cookie-uri')
 
-@app.route('/credite-foto')
-def photo_credits_view():
+@app.route('/api/sidebar-products')
+def api_sidebar_products_json():
+    products = load_json('products.json') or []
+    shuffled = shuffle_products_with_constraints(products)
+    out = []
+    for p in shuffled:
+        p_copy = enrich_product_card(p)
+        brand = p_copy.get('brand') or 'Florasol'
+        out.append({
+            'id': p_copy.get('id'),
+            'name': p_copy.get('name', ''),
+            'brand': brand,
+            'brand_slug': brand_slug_for(brand),
+            'packaging': p_copy.get('packaging', ''),
+            'image_url': p_copy.get('image_url', ''),
+            'summary': p_copy.get('descriere_scurta') or p_copy.get('short_summary') or 'Soluție eficientă pentru plante sănătoase și rezistente.',
+            'is_vitaflora_solutie': bool(p_copy.get('is_vitaflora_solutie')),
+        })
+    resp = jsonify(out)
+    resp.headers['Cache-Control'] = 'public, max-age=300'
+    return resp
+
+@app.route('/api/plants-by-letter')
+def api_plants_by_letter_json():
+    plants = load_json('plants.json') or []
+    plants_by_letter = {}
+    for p in plants:
+        l_char = (p.get('letter') or (p.get('name', 'A')[0] if p.get('name') else 'A')).upper()
+        if not l_char.isalpha():
+            continue
+        imgs = p.get('images') or []
+        raw_desc = (p.get('description') or p.get('requirements') or '').strip()
+        short_desc = (raw_desc[:115] + '...') if len(raw_desc) > 118 else raw_desc
+        plants_by_letter.setdefault(l_char, []).append({
+            'id': p.get('id'),
+            'name': p.get('name', ''),
+            'latin_name': p.get('latin_name', ''),
+            'category': p.get('category', ''),
+            'origin': p.get('origin', ''),
+            'description': short_desc,
+            'image': imgs[0] if imgs else '',
+            'fallback_image': imgs[1] if len(imgs) > 1 else '',
+        })
+    resp = jsonify(plants_by_letter)
+    resp.headers['Cache-Control'] = 'public, max-age=600'
+    return resp
+
+def _build_photo_credit_rows():
     plants = load_json('plants.json') or []
     all_credits = load_json('image_credits.json') or {}
     credit_rows = []
@@ -2022,11 +2250,39 @@ def photo_credits_view():
                 'source': c.get('source') or 'Wikimedia Commons',
                 'source_url': c.get('source_url') or 'https://commons.wikimedia.org/',
             })
+    return credit_rows
+
+@app.route('/credite-foto')
+def photo_credits_view():
+    credit_rows = _build_photo_credit_rows()
+    initial_limit = 60
     return render_template(
         'photo_credits.html',
-        credit_rows=credit_rows,
-        total_credited=len(credit_rows)
+        credit_rows=credit_rows[:initial_limit],
+        total_credited=len(credit_rows),
+        initial_limit=initial_limit
     )
+
+@app.route('/api/credite-foto')
+def api_photo_credits():
+    credit_rows = _build_photo_credit_rows()
+    q = (request.args.get('q') or '').strip().lower()
+    if q:
+        credit_rows = [
+            r for r in credit_rows
+            if q in (r['plant_name'] or '').lower()
+            or q in (r['latin_name'] or '').lower()
+            or q in (r['author'] or '').lower()
+            or q in (r['license'] or '').lower()
+        ]
+    offset = max(0, request.args.get('offset', 0, type=int))
+    limit = min(200, max(1, request.args.get('limit', 80, type=int)))
+    batch = credit_rows[offset:offset + limit]
+    return jsonify({
+        'rows': batch,
+        'total': len(credit_rows),
+        'has_more': (offset + len(batch)) < len(credit_rows)
+    })
 
 # --- SEO & GEO ENDPOINTS (robots.txt, sitemap.xml, llms.txt) ---
 
@@ -2036,11 +2292,11 @@ def robots_txt():
     lines = [
         "# ============================================================================",
         "# PlanteOnline.ro - robots.txt",
-        "# Keresőmotorok, AI Answer Engine-ek és AI Training Botok szabályozása",
+        "# Politica de acces pentru motoare de căutare, asistenți AI și boți de antrenare",
         "# ============================================================================",
         "",
         "# ----------------------------------------------------------------------------",
-        "# 1. Ismert keresőmotorok (Known Search Crawlers) - Teljes hozzáférés",
+        "# 1. Motoare de căutare consacrate - Acces complet",
         "# ----------------------------------------------------------------------------",
         "User-agent: Googlebot",
         "Allow: /",
@@ -2073,7 +2329,7 @@ def robots_txt():
         "Disallow: /api/upload",
         "",
         "# ----------------------------------------------------------------------------",
-        "# 2. AI Answer Engine-ek (Élő keresés, hivatkozás és válaszadás) - Engedélyezve",
+        "# 2. Motoare de răspuns AI (căutare live și citare cu sursă) - Permis",
         "# ----------------------------------------------------------------------------",
         "User-agent: OAI-SearchBot",
         "Allow: /",
@@ -2106,7 +2362,7 @@ def robots_txt():
         "Disallow: /api/upload",
         "",
         "# ----------------------------------------------------------------------------",
-        "# 3. AI Learning / Training Engine-ek és tömeges adatgyűjtők - Blokkolva",
+        "# 3. Boți de antrenare AI și colectare automată masivă - Blocat",
         "# ----------------------------------------------------------------------------",
         "User-agent: GPTBot",
         "Disallow: /",
@@ -2139,7 +2395,7 @@ def robots_txt():
         "Disallow: /",
         "",
         "# ----------------------------------------------------------------------------",
-        "# 4. Minden más (ismeretlen) bot lassítása (Throttling: 10 mp / kérés)",
+        "# 4. Limitare de rată pentru alți boți necunoscuți (10 secunde / cerere)",
         "# ----------------------------------------------------------------------------",
         "User-agent: *",
         "Crawl-delay: 10",
@@ -2152,62 +2408,86 @@ def robots_txt():
         "# ----------------------------------------------------------------------------",
         f"Sitemap: {base_url}/sitemap.xml",
     ]
-    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 @app.route('/sitemap.xml')
 def sitemap_xml():
     base_url = SITE_BASE_URL
     plants = load_json('plants.json')
     articles = load_json('articles.json')
-    today = datetime.date.today().isoformat()
+    products = load_json('products.json')
+
+    def _file_lastmod(fname, fallback="2026-12-22"):
+        try:
+            fp = os.path.join(DATA_DIR, fname)
+            if os.path.exists(fp):
+                return datetime.datetime.fromtimestamp(os.path.getmtime(fp), tz=datetime.timezone.utc).date().isoformat()
+        except OSError:
+            pass
+        return fallback
+
+    def _article_lastmod(art, fallback):
+        raw = (art.get('date') or '').strip()
+        m = re.match(r'(\d{1,2})\.(\d{1,2})\.(\d{4})', raw)
+        if m:
+            return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+        return fallback
+
+    plants_mod = _file_lastmod('plants.json')
+    articles_mod = _file_lastmod('articles.json')
+    products_mod = _file_lastmod('products.json')
+    calendar_mod = _file_lastmod('calendar.json')
+    about_mod = _file_lastmod('about.json')
+    site_mod = max(plants_mod, articles_mod, products_mod, calendar_mod, about_mod)
 
     urls = [
-        (f"{base_url}/", "daily", "1.0"),
-        (f"{base_url}/plante-az", "weekly", "0.9"),
-        (f"{base_url}/articole", "weekly", "0.9"),
-        (f"{base_url}/produse", "weekly", "0.9"),
-        (f"{base_url}/calendar", "monthly", "0.8"),
-        (f"{base_url}/despre-noi", "monthly", "0.7"),
-        (f"{base_url}/termeni-si-conditii", "yearly", "0.5"),
-        (f"{base_url}/politica-de-confidentialitate", "yearly", "0.5"),
-        (f"{base_url}/politica-cookies", "yearly", "0.5"),
-        (f"{base_url}/credite-foto", "monthly", "0.4"),
+        (f"{base_url}/", "daily", "1.0", site_mod),
+        (f"{base_url}/plante-az", "weekly", "0.9", plants_mod),
+        (f"{base_url}/articole", "weekly", "0.9", articles_mod),
+        (f"{base_url}/produse", "weekly", "0.9", products_mod),
+        (f"{base_url}/calendar", "monthly", "0.8", calendar_mod),
+        (f"{base_url}/despre-noi", "monthly", "0.7", about_mod),
+        (f"{base_url}/termeni-si-conditii", "yearly", "0.5", about_mod),
+        (f"{base_url}/politica-de-confidentialitate", "yearly", "0.5", about_mod),
+        (f"{base_url}/politica-cookies", "yearly", "0.5", about_mod),
+        (f"{base_url}/credite-foto", "monthly", "0.4", _file_lastmod('image_credits.json', plants_mod)),
     ]
     for pc in PRODUCT_MENU_CATEGORIES:
-        urls.append((f"{base_url}/produse/categorie/{pc['slug']}", "weekly", "0.9"))
+        urls.append((f"{base_url}/produse/categorie/{pc['slug']}", "weekly", "0.9", products_mod))
+    for br in BRANDS_META:
+        urls.append((f"{base_url}/marca/{br['slug']}", "weekly", "0.85", products_mod))
     for plc in PLANT_CATEGORIES_META:
-        urls.append((f"{base_url}/plante-az/categorie/{plc['slug']}", "weekly", "0.85"))
+        urls.append((f"{base_url}/plante-az/categorie/{plc['slug']}", "weekly", "0.85", plants_mod))
     letters_set = sorted(list(set([p.get('letter', 'A').upper() for p in plants if p.get('letter')])))
     for l_char in letters_set:
-        urls.append((f"{base_url}/plante-az/litera/{l_char}", "monthly", "0.75"))
+        urls.append((f"{base_url}/plante-az/litera/{l_char}", "monthly", "0.75", plants_mod))
     for m in range(1, 13):
-        urls.append((f"{base_url}/calendar/luna/{m}", "monthly", "0.8"))
+        urls.append((f"{base_url}/calendar/luna/{m}", "monthly", "0.8", calendar_mod))
     for p in plants:
         pid = p.get('id')
         if pid is not None:
-            urls.append((f"{base_url}/planta/{pid}", "monthly", "0.8"))
+            urls.append((f"{base_url}/planta/{pid}", "monthly", "0.8", plants_mod))
     for a in articles:
         aid = a.get('id')
         if aid is not None:
-            urls.append((f"{base_url}/articol/{aid}", "monthly", "0.7"))
-    products = load_json('products.json')
+            urls.append((f"{base_url}/articol/{aid}", "monthly", "0.7", _article_lastmod(a, articles_mod)))
     for pr in products:
         pr_id = pr.get('id')
         if pr_id is not None:
-            urls.append((f"{base_url}/produs/{pr_id}", "weekly", "0.8"))
+            urls.append((f"{base_url}/produs/{pr_id}", "weekly", "0.8", products_mod))
 
     xml_parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
     ]
-    for loc, changefreq, priority in urls:
+    for loc, changefreq, priority, lastmod in urls:
         safe_loc = str(escape(loc))
         xml_parts.append(
-            f"  <url><loc>{safe_loc}</loc><lastmod>{today}</lastmod>"
+            f"  <url><loc>{safe_loc}</loc><lastmod>{lastmod}</lastmod>"
             f"<changefreq>{changefreq}</changefreq><priority>{priority}</priority></url>"
         )
     xml_parts.append('</urlset>')
-    return Response("\n".join(xml_parts), mimetype="application/xml; charset=utf-8")
+    return Response("\n".join(xml_parts), mimetype="application/xml")
 
 @app.route('/llms.txt')
 def llms_txt():
@@ -2275,7 +2555,7 @@ def llms_txt():
         p_pkg = f" [Ambalaje: {prod.get('packaging')}]" if prod.get('packaging') else ""
         lines.append(f"- **{p_name}** ({p_brand}){p_pkg}: {p_desc} [Fișă Produs PlanteOnline]({p_detail}) | [Comandă Magazin Oficial]({p_ext})")
 
-    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 
 @app.route('/llms-full.txt')
@@ -2338,7 +2618,7 @@ def llms_full_txt():
             f"Categorie: {p.get('category', 'N/A')} | Origine: {p.get('origin', 'N/A')}"
         )
 
-    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+    return Response("\n".join(lines) + "\n", mimetype="text/plain")
 
 # --- ADMIN PANEL & AUTHENTICATION ---
 
@@ -2717,7 +2997,7 @@ def admin_save_article():
     if 'image_file' in request.files:
         file = request.files['image_file']
         if file and file.filename and allowed_file(file.filename, file):
-            filename = secure_filename(file.filename)
+            filename = slugify_upload_filename(file.filename)
             unique_name = f"art_{int(datetime.datetime.now().timestamp())}_{filename}"
             file.save(os.path.join(app.config['UPLOAD_FOLDER'], unique_name))
             image_url = f"/static/uploads/{unique_name}"
@@ -2806,7 +3086,7 @@ def admin_save_product():
     if 'image_file' in request.files:
         file = request.files['image_file']
         if file and file.filename and allowed_file(file.filename, file):
-            filename = secure_filename(file.filename)
+            filename = slugify_upload_filename(file.filename)
             unique_name = f"prod_{int(datetime.datetime.now().timestamp())}_{filename}"
             file.save(os.path.join(app.config['UPLOAD_FOLDER'], unique_name))
             image_url = f"/static/uploads/{unique_name}"
@@ -2884,7 +3164,7 @@ def admin_upload_showcase():
     uploaded_count = 0
     for file in files:
         if file and file.filename and allowed_file(file.filename, file):
-            orig_name = secure_filename(file.filename)
+            orig_name = slugify_upload_filename(file.filename)
             if not orig_name:
                 ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else 'jpg'
                 orig_name = f"ghid_vizual_{int(datetime.datetime.now().timestamp())}.{ext}"
@@ -2993,7 +3273,6 @@ def api_plant_autofill():
 def normalize_plant_image_url(raw_url):
     if not raw_url:
         return ''
-    import urllib.parse
     url = raw_url.strip()
 
     # 1. Convert Wikipedia/Wikimedia MediaViewer links: .../wiki/...#/media/Fișier:Example.jpg
@@ -3055,7 +3334,7 @@ def admin_save_plant():
         if f_key in request.files:
             f_obj = request.files[f_key]
             if f_obj and f_obj.filename and allowed_file(f_obj.filename, f_obj):
-                safe_name = secure_filename(f_obj.filename)
+                safe_name = slugify_upload_filename(f_obj.filename)
                 unique_name = f"plant_{int(datetime.datetime.now().timestamp())}_{idx + 1}_{safe_name}"
                 f_obj.save(os.path.join(plants_upload_dir, unique_name))
                 slot_urls[idx] = f"/static/uploads/plants/{unique_name}"
@@ -3265,7 +3544,7 @@ def api_upload_media():
     if file.filename == '':
         return jsonify({'error': 'Niciun fișier selectat'}), 400
     if file and allowed_file(file.filename, file):
-        filename = secure_filename(file.filename)
+        filename = slugify_upload_filename(file.filename)
         unique_name = f"upload_{int(datetime.datetime.now().timestamp())}_{filename}"
         file.save(os.path.join(app.config['UPLOAD_FOLDER'], unique_name))
         return jsonify({

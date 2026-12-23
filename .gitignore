@@ -1,4 +1,4 @@
-# Secrets, credentials & databases
+# Secrets, credentials, databases & local security reports
 .env
 .env.*
 data/admin_config.json
@@ -6,6 +6,7 @@ data/admin_config.json
 *.sqlite
 *.sqlite3
 logs/
+rapoarte-securitate/
 
 # Large files & archives
 *.zip

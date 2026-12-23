@@ -393,7 +393,7 @@ function handlePlantCategorySelect(selectEl) {
 
     var root = document.getElementById('plants-az-root');
     if (!root) return;
-    var searchJsonUrl = root.getAttribute('data-search-json-url') || '/data/plants_search.json';
+    var searchJsonUrl = root.getAttribute('data-search-json-url') || '/api/plants-search';
     var plantBaseUrl = root.getAttribute('data-plant-base-url') || '/planta/';
     var azBaseUrl = root.getAttribute('data-az-base-url') || '/plante-az';
 

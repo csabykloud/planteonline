@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
-{% block title %}{% if active_category_meta %}{{ active_category_meta.name }} — Florasol, Humiflor, Nutrisol, Plantasol, Vitaflora | PlanteOnline.ro{% else %}Produse Horticultură: Pământ de Flori, Substraturi & Soluții Nutritive | PlanteOnline.ro{% endif %}{% endblock %}
-{% block meta_description %}{% if active_category_meta %}{{ active_category_meta.description }} Comandă online și vezi instrucțiunile de utilizare.{% else %}Catalogul oficial de produse PlanteOnline.ro (Mont Rose S.R.L.): amestec turbă și pământ de flori Florasol, Humiflor, Nutrisol, Plantasol, soluții nutritive lichide Vitaflora, spray-uri de îngrijire și batoane fertilizante.{% endif %}{% endblock %}
+{% block title %}{% if active_category_meta %}{{ active_category_meta.name }} ({{ active_category_brands | join(', ') }}) | PlanteOnline.ro{% else %}Produse Horticultură: Substraturi & Fertilizanți | PlanteOnline{% endif %}{% endblock %}
+{% block meta_description %}{% if active_category_meta %}{{ active_category_meta.name }} din gama {{ active_category_brands | join(', ') }}: instrucțiuni de utilizare, ambalaje și plante compatibile.{% else %}Catalog oficial de substraturi din turbă, pământ de flori, soluții nutritive lichide și batoane fertilizante {{ active_category_brands | join(', ') }}.{% endif %}{% endblock %}
 {% block structured_data %}
 <script type="application/ld+json">
 {
@@ -104,33 +104,51 @@
                          class="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-4.5 border border-stone-200/90 shadow-xs hover:shadow-md hover:border-botanic-400 transition-all flex flex-row sm:flex-col items-center sm:items-stretch justify-between gap-3.5 sm:gap-3 group">
                     
                     <!-- Left on Mobile / Top on Desktop: Product Image -->
-                    <a href="{{ url_for('product_detail', product_id=prod.id) }}"
-                       class="w-24 h-28 sm:w-full sm:h-44 shrink-0 bg-stone-50 rounded-xl sm:rounded-2xl p-2 sm:p-3 border border-stone-100 flex items-center justify-center relative overflow-hidden">
+                    {% set p_bslug = brand_slug_for(prod.brand or 'Florasol') %}
+                    <div class="w-24 h-28 sm:w-full sm:h-44 shrink-0 bg-stone-50 rounded-xl sm:rounded-2xl p-2 sm:p-3 border border-stone-100 flex items-center justify-center relative overflow-hidden">
+                        {% if p_bslug %}
+                        <a href="{{ url_for('brand_view', brand_slug=p_bslug) }}"
+                           class="hidden sm:inline-block absolute top-2.5 left-2.5 bg-white/95 hover:bg-botanic-50 text-botanic-800 border border-stone-200 text-[10px] font-bold px-2 py-0.5 rounded-md shadow-2xs z-10 transition-colors">
+                            {{ prod.brand or 'Florasol' }}
+                        </a>
+                        {% else %}
                         <span class="hidden sm:inline-block absolute top-2.5 left-2.5 bg-white/95 text-botanic-800 border border-stone-200 text-[10px] font-bold px-2 py-0.5 rounded-md shadow-2xs z-10">
                             {{ prod.brand or 'Florasol' }}
                         </span>
-                        {% if prod.image_url %}
-                        <img src="{{ prod.image_url }}"
-                             alt="{{ prod.name }} - {{ prod.brand or 'Florasol' }}{% if prod.packaging %} ({{ prod.packaging }}){% endif %}"
-                             width="260" height="260"
-                             loading="lazy" decoding="async"
-                             class="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
-                             onerror="this.src='/static/images/external/fallback-garden-400.webp'">
-                        {% else %}
-                        <div class="flex flex-col items-center justify-center text-stone-300">
-                            <i data-lucide="package" class="w-8 h-8"></i>
-                        </div>
                         {% endif %}
-                    </a>
+                        <a href="{{ url_for('product_detail', product_id=prod.id) }}"
+                           aria-label="{{ prod.name }}"
+                           class="w-full h-full flex items-center justify-center">
+                            {% if prod.image_url %}
+                            <img src="{{ prod.image_url }}"
+                                 alt="{{ prod.name }} - {{ prod.brand or 'Florasol' }}{% if prod.packaging %} ({{ prod.packaging }}){% endif %}"
+                                 width="260" height="260"
+                                 loading="lazy" decoding="async"
+                                 class="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
+                                 onerror="this.src='/static/images/external/fallback-garden-400.webp'">
+                            {% else %}
+                            <div class="flex flex-col items-center justify-center text-stone-300">
+                                <i data-lucide="package" class="w-8 h-8"></i>
+                            </div>
+                            {% endif %}
+                        </a>
+                    </div>
 
                     <!-- Right on Mobile / Bottom on Desktop: Info + Ambalaj + Vezi produsul button -->
                     <div class="flex-1 min-w-0 flex flex-col justify-between sm:grow space-y-2">
                         <div class="space-y-1">
                             <!-- Brand badge on mobile -->
                             <div class="flex items-center gap-1.5 sm:hidden">
+                                {% if p_bslug %}
+                                <a href="{{ url_for('brand_view', brand_slug=p_bslug) }}"
+                                   class="bg-botanic-50 hover:bg-botanic-100 text-botanic-800 border border-botanic-200/70 text-[10px] font-bold px-2 py-0.5 rounded-md">
+                                    {{ prod.brand or 'Florasol' }}
+                                </a>
+                                {% else %}
                                 <span class="bg-botanic-50 text-botanic-800 border border-botanic-200/70 text-[10px] font-bold px-2 py-0.5 rounded-md">
                                     {{ prod.brand or 'Florasol' }}
                                 </span>
+                                {% endif %}
                             </div>
 
                             <!-- Denumire produs -->
@@ -159,6 +177,7 @@
                         <!-- Action Button: Vezi produsul -> -->
                         <div class="pt-1 sm:pt-2">
                             <a href="{{ url_for('product_detail', product_id=prod.id) }}"
+                               aria-label="Vezi produsul {{ prod.name }}"
                                class="w-full py-2 sm:py-2.5 px-3.5 bg-botanic-700 hover:bg-botanic-800 text-white font-semibold text-xs rounded-xl flex items-center justify-center space-x-1.5 shadow-2xs transition-colors">
                                 <span>Vezi produsul</span>
                                 <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>

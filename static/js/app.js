@@ -204,12 +204,112 @@ function generateConstrainedCycle(slides, prevWasVitaflora = false) {
     return result;
 }
 
+let sidebarHydrated = false;
+function buildSidebarSlideEl(prod, idx) {
+    const slide = document.createElement('div');
+    slide.className = 'product-slide hidden transition-all duration-300';
+    slide.setAttribute('data-index', String(idx));
+    slide.setAttribute('data-product-id', String(prod.id));
+    slide.setAttribute('data-is-vitaflora', prod.is_vitaflora_solutie ? 'true' : 'false');
+
+    const card = document.createElement('div');
+    card.className = 'bg-stone-50 rounded-2xl p-3.5 border border-stone-200 text-center relative hover:shadow-md transition-all cursor-pointer group/card';
+    card.addEventListener('click', () => { window.location.href = `/produs/${prod.id}`; });
+
+    if (prod.brand_slug) {
+        const bLink = document.createElement('a');
+        bLink.href = `/marca/${prod.brand_slug}`;
+        bLink.className = 'absolute top-2.5 left-2.5 bg-white/90 hover:bg-botanic-50 backdrop-blur-sm shadow-xs border border-stone-200 text-botanic-800 text-[10px] font-bold px-2 py-0.5 rounded-md transition-colors';
+        bLink.textContent = prod.brand || 'Florasol';
+        bLink.addEventListener('click', (e) => e.stopPropagation());
+        card.appendChild(bLink);
+    } else {
+        const bSpan = document.createElement('span');
+        bSpan.className = 'absolute top-2.5 left-2.5 bg-white/90 backdrop-blur-sm shadow-xs border border-stone-200 text-botanic-800 text-[10px] font-bold px-2 py-0.5 rounded-md';
+        bSpan.textContent = prod.brand || 'Florasol';
+        card.appendChild(bSpan);
+    }
+
+    const imgWrap = document.createElement('div');
+    imgWrap.className = 'w-full h-44 my-2 flex items-center justify-center overflow-hidden rounded-xl bg-white p-2 border border-stone-100';
+    if (prod.image_url) {
+        const img = document.createElement('img');
+        img.src = prod.image_url;
+        img.alt = `${prod.name} - ${prod.brand || 'Florasol'}${prod.packaging ? ' (' + prod.packaging + ')' : ''}`;
+        img.width = 220;
+        img.height = 220;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.className = 'max-h-full object-contain group-hover/card:scale-105 transition-transform duration-300';
+        img.onerror = function() { this.src = '/static/images/external/fallback-garden-400.webp'; };
+        imgWrap.appendChild(img);
+    }
+    card.appendChild(imgWrap);
+
+    const h4 = document.createElement('h4');
+    h4.className = 'font-bold text-stone-900 text-sm leading-snug line-clamp-1 mt-2 group-hover/card:text-botanic-700 transition-colors';
+    const titleA = document.createElement('a');
+    titleA.href = `/produs/${prod.id}`;
+    titleA.className = 'hover:underline';
+    titleA.textContent = prod.name;
+    titleA.addEventListener('click', (e) => e.stopPropagation());
+    h4.appendChild(titleA);
+    card.appendChild(h4);
+
+    const pEl = document.createElement('p');
+    pEl.className = 'text-stone-500 text-xs mt-1 leading-relaxed text-justify';
+    pEl.textContent = prod.summary || 'Soluție eficientă pentru plante sănătoase și rezistente.';
+    card.appendChild(pEl);
+
+    const btn = document.createElement('a');
+    btn.href = `/produs/${prod.id}`;
+    btn.setAttribute('aria-label', `Vezi produsul ${prod.name}`);
+    btn.className = 'mt-3 w-full py-2 px-3 bg-botanic-700 hover:bg-botanic-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center space-x-1.5 shadow-sm transition-colors';
+    btn.addEventListener('click', (e) => e.stopPropagation());
+    const btnTxt = document.createElement('span');
+    btnTxt.textContent = 'Vezi produsul';
+    btn.appendChild(btnTxt);
+    const arrow = document.createElement('span');
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = ' →';
+    btn.appendChild(arrow);
+    card.appendChild(btn);
+
+    slide.appendChild(card);
+    return slide;
+}
+
+function hydrateSidebarCarousel() {
+    if (sidebarHydrated) return;
+    sidebarHydrated = true;
+    const container = document.getElementById('product-carousel-container');
+    if (!container) return;
+    const firstId = productSlides[0] ? String(productSlides[0].getAttribute('data-product-id')) : null;
+    fetch('/api/sidebar-products')
+        .then(r => r.ok ? r.json() : [])
+        .then(items => {
+            if (!Array.isArray(items) || items.length === 0) return;
+            let idx = productSlides.length;
+            items.forEach(prod => {
+                if (firstId && String(prod.id) === firstId) return;
+                const el = buildSidebarSlideEl(prod, idx);
+                container.appendChild(el);
+                productSlides.push(el);
+                productCycleQueue.push(idx);
+                idx++;
+            });
+            const counter = document.getElementById('product-slide-counter');
+            if (counter) {
+                counter.textContent = `${currentProductIndex + 1} din ${productSlides.length}`;
+            }
+        })
+        .catch(() => {});
+}
+
 function initProductCarousel() {
     productSlides = Array.from(document.querySelectorAll('.product-slide'));
     if (!productSlides || productSlides.length === 0) return;
 
-    // The server delivers sidebar_products in a pre-constrained cycle.
-    // Slide 0 is shown first, and remaining slides (1..N-1) form the first cycle queue.
     currentProductIndex = 0;
     productHistory = [0];
     productHistoryPointer = 0;
@@ -218,6 +318,11 @@ function initProductCarousel() {
     productCycleQueue = [];
     for (let i = 1; i < productSlides.length; i++) {
         productCycleQueue.push(i);
+    }
+
+    // Lazily fetch remaining sidebar slides so HTML stays lean on every page
+    if (productSlides.length <= 1) {
+        hydrateSidebarCarousel();
     }
 
     // Auto rotate every 4.5 seconds

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
-{% block title %}Despre Noi - Societatea Mont Rose S.R.L. & PlanteOnline.ro | Producător Florasol{% endblock %}
-{% block meta_description %}Societatea Mont Rose S.R.L., înființată în 2001: producător oficial al mărcii Florasol și distribuitor al mărcilor Humiflor, Nutrisol, Plantasol, Vitaflora și Florimo pentru substraturi din turbă și fertilizanți.{% endblock %}
+{% block title %}Despre Noi – Mont Rose S.R.L. | PlanteOnline.ro{% endblock %}
+{% block meta_description %}Societatea Mont Rose S.R.L., din 2001: producător Florasol și distribuitor oficial Humiflor, Nutrisol, Plantasol și Vitaflora în România.{% endblock %}
 
 {% block structured_data %}
 <script type="application/ld+json">
@@ -120,7 +120,7 @@
                         </div>
                         <div class="flex items-center space-x-2">
                             <i data-lucide="phone" class="w-4 h-4 text-botanic-600"></i>
-                            <span>{{ about.contact_phone }}</span>
+                            <a href="tel:{{ about.contact_phone | tel_href }}" class="hover:text-botanic-700 hover:underline">{{ about.contact_phone }}</a>
                         </div>
                         <div class="flex items-center space-x-2">
                             <i data-lucide="map-pin" class="w-4 h-4 text-botanic-600"></i>
@@ -144,30 +144,54 @@
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
             
-            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 hover:border-botanic-400 transition-colors space-y-2">
                 <span class="text-xs font-bold text-botanic-700 bg-botanic-100 px-2 py-0.5 rounded">Substraturi</span>
-                <h4 class="font-serif font-bold text-stone-900 text-base">Amestec turbă Florasol</h4>
+                <h4 class="font-serif font-bold text-stone-900 text-base">
+                    <a href="{{ url_for('brand_view', brand_slug='florasol') }}" class="hover:text-botanic-700 hover:underline">Amestec turbă Florasol</a>
+                </h4>
                 <p class="text-xs text-stone-600 leading-relaxed text-justify">
                     Amestecuri universale de turbă, pământ pentru flori, conifere, citrice și plante acidofile cu pH optim controlat.
                 </p>
             </div>
 
-            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 hover:border-botanic-400 transition-colors space-y-2">
                 <span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">Nutriție</span>
-                <h4 class="font-serif font-bold text-stone-900 text-base">Soluții Nutritive Florasol</h4>
+                <h4 class="font-serif font-bold text-stone-900 text-base">
+                    <a href="{{ url_for('brand_view', brand_slug='florasol') }}" class="hover:text-botanic-700 hover:underline">Soluții Nutritive Florasol</a>
+                </h4>
                 <p class="text-xs text-stone-600 leading-relaxed text-justify">
                     Soluții nutritive lichide și îngrășăminte minerale echilibrate pentru plante cu flori, frunziș decorativ și mușcate.
                 </p>
             </div>
 
-            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
+            <div class="p-5 rounded-2xl bg-stone-50 border border-stone-200 hover:border-botanic-400 transition-colors space-y-2">
                 <span class="text-xs font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded">Îngrijire</span>
-                <h4 class="font-serif font-bold text-stone-900 text-base">Soluții pentru îngrijirea plantelor Florasol</h4>
+                <h4 class="font-serif font-bold text-stone-900 text-base">
+                    <a href="{{ url_for('brand_view', brand_slug='florasol') }}" class="hover:text-botanic-700 hover:underline">Soluții pentru îngrijirea plantelor Florasol</a>
+                </h4>
                 <p class="text-xs text-stone-600 leading-relaxed text-justify">
                     Soluții de îngrijire ecologică și organică, tratamente preventive și luciu de frunze pentru plante viguroase.
                 </p>
             </div>
 
+        </div>
+
+        <!-- Brand Directory Cards (Florasol, Humiflor, Nutrisol, Plantasol, Vitaflora + Florimo unlinked) -->
+        <div class="pt-4 border-t border-stone-100">
+            <h4 class="text-xs font-bold text-stone-500 uppercase tracking-wider mb-3">Mărci Proprii și Distribuite</h4>
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {% for b in brands_meta %}
+                <a href="{{ url_for('brand_view', brand_slug=b.slug) }}"
+                   class="p-3.5 rounded-2xl bg-stone-50 hover:bg-botanic-50 border border-stone-200 hover:border-botanic-400 text-center transition-all group">
+                    <span class="block font-serif font-bold text-sm text-stone-900 group-hover:text-botanic-700">{{ b.name }}</span>
+                    <span class="block text-[10px] text-stone-500 mt-0.5">Vezi produsele &rarr;</span>
+                </a>
+                {% endfor %}
+                <div class="p-3.5 rounded-2xl bg-stone-50 border border-stone-200 text-center">
+                    <span class="block font-serif font-bold text-sm text-stone-700">Florimo</span>
+                    <span class="block text-[10px] text-stone-400 mt-0.5">Marcă distribuită</span>
+                </div>
+            </div>
         </div>
     </section>
 

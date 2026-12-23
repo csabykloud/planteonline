@@ -1,10 +1,10 @@
 # ============================================================================
 # PlanteOnline.ro - robots.txt
-# Keresőmotorok, AI Answer Engine-ek és AI Training Botok szabályozása
+# Politica de acces pentru motoare de căutare, asistenți AI și boți de antrenare
 # ============================================================================
 
 # ----------------------------------------------------------------------------
-# 1. Ismert keresőmotorok (Known Search Crawlers) - Teljes hozzáférés
+# 1. Motoare de căutare consacrate - Acces complet
 # ----------------------------------------------------------------------------
 User-agent: Googlebot
 Allow: /
@@ -37,7 +37,7 @@ Disallow: /admin
 Disallow: /api/upload
 
 # ----------------------------------------------------------------------------
-# 2. AI Answer Engine-ek (Élő keresés, hivatkozás és válaszadás) - Engedélyezve
+# 2. Motoare de răspuns AI (căutare live și citare cu sursă) - Permis
 # ----------------------------------------------------------------------------
 User-agent: OAI-SearchBot
 Allow: /
@@ -70,7 +70,7 @@ Disallow: /admin
 Disallow: /api/upload
 
 # ----------------------------------------------------------------------------
-# 3. AI Learning / Training Engine-ek és tömeges adatgyűjtők - Blokkolva
+# 3. Boți de antrenare AI și colectare automată masivă - Blocat
 # ----------------------------------------------------------------------------
 User-agent: GPTBot
 Disallow: /
@@ -103,7 +103,7 @@ User-agent: Amazonbot
 Disallow: /
 
 # ----------------------------------------------------------------------------
-# 4. Minden más (ismeretlen) bot lassítása (Throttling: 10 mp / kérés)
+# 4. Limitare de rată pentru alți boți necunoscuți (10 secunde / cerere)
 # ----------------------------------------------------------------------------
 User-agent: *
 Crawl-delay: 10
@@ -114,4 +114,4 @@ Disallow: /api/upload
 # ----------------------------------------------------------------------------
 # 5. XML Sitemap
 # ----------------------------------------------------------------------------
-Sitemap: https://www.planteonline.ro/sitemap.xml
+Sitemap: https://planteonline.ro/sitemap.xml

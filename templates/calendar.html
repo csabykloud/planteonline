@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}Calendarul Grădinarului - Luna {{ current_info.month_name }} ({{ current_info.season }}) | PlanteOnline.ro{% endblock %}
-{% block meta_description %}Calendarul grădinarului pentru luna {{ current_info.month_name }}: lucrări în grădină, balcon și apartament adaptate climei din România. {{ (current_info.subtitle or current_info.summary or '')[:140] }}{% endblock %}
-{% block canonical_url %}{% if request.path == '/calendar' and not request.args.get('luna') %}{{ canonical_page_url }}{% else %}{{ site_base_url ~ url_for('calendar_view', luna=selected_month) }}{% endif %}{% endblock %}
+{% block title %}Calendarul Grădinarului – {{ current_info.month_name }}{% if current_info.season %} ({{ current_info.season }}){% endif %} | PlanteOnline{% endblock %}
+{% block meta_description %}Calendarul grădinarului pentru luna {{ current_info.month_name }}: lucrări în grădină, balcon și apartament, udare, tăieri și fertilizare în România.{% endblock %}
+{% block canonical_url %}{{ site_base_url ~ url_for('calendar_view', luna=selected_month) }}{% endblock %}
 {% block structured_data %}
 <script type="application/ld+json">
 {
